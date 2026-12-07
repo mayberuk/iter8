@@ -127,6 +127,11 @@ const routes: {
   { key: "hello", path: "/__iter8/hello", invoke: (c) => c.start() },
   { key: "createDraft", path: "/__iter8/drafts", invoke: (c) => c.createDraft(draft) },
   { key: "putDraft", path: "/__iter8/drafts/N12", invoke: (c) => c.putDraft(note.id, draft) },
+  {
+    key: "putDraft",
+    path: "/__iter8/drafts/N12",
+    invoke: (c) => c.setDraftAnchor(note, "moved"),
+  },
   { key: "deleteDraft", path: "/__iter8/drafts/N12", invoke: (c) => c.deleteDraft(note.id) },
   { key: "listMessages", path: "/__iter8/messages", invoke: (c) => c.listMessages({}) },
   { key: "postMessage", path: "/__iter8/messages", invoke: (c) => c.postMessage(postRequest) },
@@ -965,6 +970,160 @@ describe("service connection", () => {
         "edited while down",
       )
       expect(ready.hello.state.prefs.theme).toBe("dark")
+    })
+  })
+
+  describe("anchor-only updates", () => {
+    const putBodies = (calls: { path: string; init: RequestInit }[]) =>
+      calls
+        .filter((call) => call.init.method === "PUT")
+        .map((call) => JSON.parse(String(call.init.body)))
+
+    test("setDraftAnchor sends the status with anchorOnly and the cached fields, and no capture", async () => {
+      const { connection, calls } = setup()
+      const cached = { ...note, anchorStatus: "anchored" as const, capture: undefined }
+      await connection.setDraftAnchor(cached, "moved")
+      expect(calls.map((call) => `${call.init.method} ${call.path}`)).toEqual([
+        "PUT /__iter8/drafts/N12",
+      ])
+      expect(putBodies(calls)).toEqual([
+        {
+          intent: cached.intent,
+          body: cached.body,
+          target: cached.target,
+          anchorStatus: "moved",
+          anchorOnly: true,
+        },
+      ])
+    })
+
+    test("setDraftAnchor never replaces a pending full body and is not coalesced with it", async () => {
+      const first = deferred<Response>()
+      let puts = 0
+      const { connection, calls } = setup((path, init) =>
+        init.method === "PUT" && ++puts === 1 ? first.promise : fixtureResponse(path, init),
+      )
+      connection.putDraft(note.id, { ...draft, body: "edited" })
+      connection.putDraft(note.id, { ...draft, body: "newest" })
+      await connection.setDraftAnchor(note, "moved")
+      expect(putBodies(calls).map((body) => [body.body, body.anchorOnly])).toEqual([
+        ["edited", undefined],
+        [note.body, true],
+      ])
+      first.resolve(Response.json(noteFixture))
+      await connection.flush()
+      expect(putBodies(calls).map((body) => [body.body, body.anchorOnly])).toEqual([
+        ["edited", undefined],
+        [note.body, true],
+        ["newest", undefined],
+      ])
+    })
+
+    test("a failed setDraftAnchor rejects and leaves nothing queued for later", async () => {
+      jest.useFakeTimers()
+      const state = { down: true }
+      const { connection, calls, Socket } = setup((path, init) => {
+        if (init.method === "PUT" && state.down) return new Response("failed", { status: 500 })
+        return fixtureResponse(path, init)
+      })
+      await connection.start()
+      await expect(connection.setDraftAnchor(note, "moved")).rejects.toThrow("putDraft status 500")
+      await connection.flush()
+      state.down = false
+      Socket.instances.at(-1)?.close()
+      jest.advanceTimersByTime(1000)
+      await microtasks()
+      expect(putBodies(calls)).toHaveLength(1)
+    })
+  })
+
+  describe("draft events", () => {
+    const draftEvent = (id: string, body = "from elsewhere") =>
+      JSON.stringify({ type: "draft", note: { ...noteFixture, id, body } })
+
+    test("a draft event for a note with no unsaved write is delivered", async () => {
+      const { connection, messages, Socket } = setup()
+      await connection.start()
+      Socket.instances[0]?.receive(draftEvent("N12"))
+      Socket.instances[0]?.receive(draftEvent("N99"))
+      expect(messages.map((message) => message.type)).toEqual(["draft", "draft"])
+    })
+
+    test("a draft event is dropped while a write for that note is in flight, and kept for others", async () => {
+      const held = deferred<Response>()
+      const { connection, messages, Socket } = setup((path, init) =>
+        init.method === "PUT" ? held.promise : fixtureResponse(path, init),
+      )
+      await connection.start()
+      connection.putDraft(note.id, { ...draft, body: "local edit" })
+      Socket.instances[0]?.receive(draftEvent("N12"))
+      Socket.instances[0]?.receive(draftEvent("N13"))
+      expect(
+        messages.map((message) => message.type === "draft" && String(message.note.id)),
+      ).toEqual(["N13"])
+      held.resolve(Response.json(noteFixture))
+      await connection.flush()
+      Socket.instances[0]?.receive(draftEvent("N12"))
+      expect(
+        messages.map((message) => message.type === "draft" && String(message.note.id)),
+      ).toEqual(["N13", "N12"])
+    })
+
+    test("a draft event is dropped while a newer write for that note is still pending", async () => {
+      const held = deferred<Response>()
+      let puts = 0
+      const { connection, messages, Socket } = setup((path, init) =>
+        init.method === "PUT" && ++puts === 1 ? held.promise : fixtureResponse(path, init),
+      )
+      await connection.start()
+      connection.putDraft(note.id, { ...draft, body: "one" })
+      connection.putDraft(note.id, { ...draft, body: "two" })
+      Socket.instances[0]?.receive(draftEvent("N12"))
+      expect(messages).toEqual([])
+      held.resolve(Response.json(noteFixture))
+      await connection.flush()
+      Socket.instances[0]?.receive(draftEvent("N12"))
+      expect(messages).toHaveLength(1)
+    })
+
+    test("a draft event is dropped while a write that failed for lack of a service is queued", async () => {
+      const state = { down: false }
+      const { connection, messages, Socket } = setup((path, init) => {
+        if (state.down) throw new TypeError("fetch failed")
+        return fixtureResponse(path, init)
+      })
+      await connection.start()
+      state.down = true
+      connection.putDraft(note.id, draft)
+      await expect(connection.flush()).rejects.toThrow("network failure")
+      Socket.instances[0]?.receive(draftEvent("N12"))
+      expect(messages).toEqual([])
+    })
+
+    test("draft-removed is delivered even while a write for that note is in flight", async () => {
+      const held = deferred<Response>()
+      const { connection, messages, Socket } = setup((path, init) =>
+        init.method === "PUT" ? held.promise : fixtureResponse(path, init),
+      )
+      await connection.start()
+      connection.putDraft(note.id, draft)
+      Socket.instances[0]?.receive(JSON.stringify({ type: "draft-removed", noteId: "N12" }))
+      expect(messages).toEqual([{ type: "draft-removed", noteId: NoteId.parse("N12") }])
+      held.resolve(Response.json(noteFixture))
+      await connection.flush()
+    })
+
+    test("malformed draft frames and unknown kinds are dropped without disturbing the next one", async () => {
+      const { connection, messages, Socket } = setup()
+      await connection.start()
+      const socket = Socket.instances[0]
+      socket?.receive(JSON.stringify({ type: "draft", note: { id: "N12" } }))
+      socket?.receive(JSON.stringify({ type: "draft" }))
+      socket?.receive(JSON.stringify({ type: "draft-removed", noteId: "bad id" }))
+      socket?.receive(JSON.stringify({ type: "draft-moved", noteId: "N12" }))
+      expect(messages).toEqual([])
+      socket?.receive(draftEvent("N12"))
+      expect(messages).toHaveLength(1)
     })
   })
 })

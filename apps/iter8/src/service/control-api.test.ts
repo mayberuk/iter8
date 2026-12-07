@@ -99,6 +99,7 @@ function setup(waiterNow?: () => number) {
     screenshots,
     live,
     waiters,
+    ...(waiterNow && { now: waiterNow }),
     status: (owner) =>
       ServiceStatus.parse({
         state: "ready",
@@ -299,6 +300,7 @@ describe("agent control routes", () => {
       state: { owner: session.ownerId },
       transcript: { owner: session.ownerId, rows: [row("parity")] },
       turn: { owner: session.ownerId, state: "idle" },
+      delivered: { owner: session.ownerId, rounds: ["R404"] },
       hookTool: { pid: session.pid },
     }
     for (const [name, route] of Object.entries(AGENT_ROUTES)) {
@@ -840,20 +842,20 @@ describe("agent control routes", () => {
 })
 
 describe("send-now hook pointers", () => {
-  test("hook tool returns only send-now rounds once, including while busy", async () => {
+  test("hook tool returns all six send-now rounds once, including while busy", async () => {
     const t = setup()
     const session = await t.startSession(4821, "larkspur-session")
     const { page } = await t.openServer(session)
     const ordinary = t.sendRound(page.id, "Wait for idle")
-    const urgent = t.sendRound(page.id, "Send now")
+    const urgent = Array.from({ length: 6 }, (_, i) => t.sendRound(page.id, `Send now ${i + 1}`))
     t.owners.setBusy(session.ownerId, true)
-    t.inbox.sendNow(page.id, urgent.id)
+    for (const round of urgent) t.inbox.sendNow(page.id, round.id)
     const response = await t.client.hook.tool.$post({ json: { pid: session.pid } })
     expect(HookPointers.parse(await response.json())).toEqual({
-      pointers: [{ roundId: urgent.id, pageId: page.id, noteCount: 1 }],
+      pointers: urgent.map((round) => ({ roundId: round.id, pageId: page.id, noteCount: 1 })),
     })
     expect(t.inbox.round(ordinary.id)?.state.stage).toBe("queued")
-    expect(t.inbox.round(urgent.id)?.state.stage).toBe("announced")
+    for (const round of urgent) expect(t.inbox.round(round.id)?.state.stage).toBe("announced")
     expect(await (await t.client.hook.tool.$post({ json: { pid: session.pid } })).json()).toEqual({
       pointers: [],
     })
@@ -1399,15 +1401,44 @@ describe("agent routes", () => {
     expect(t.opened.map((record) => record.page)).toEqual([open.page])
   })
 
-  test("open of the same target again reuses its page and token", async () => {
+  test("open returns each requested path on the same page origin and retains the token", async () => {
     const t = setup()
     const first = await t.openServer(null)
-    const second = await t.openServer(null)
-    expect(second.page.id).toBe(first.page.id)
-    expect(second.landingUrl).toBe(first.landingUrl)
-    expect(t.opened).toHaveLength(2)
+    const second = await t.openServer(null, `${devServer}/checkout?step=2#pay`)
+    const third = await t.openServer(null, `${devServer}/account`)
+    expect(first.url).toBe(`${first.page.origin}/`)
+    expect(second.url).toBe(`${first.page.origin}/checkout?step=2#pay`)
+    expect(third.url).toBe(`${first.page.origin}/account`)
+    expect([second.page.id, third.page.id]).toEqual([first.page.id, first.page.id])
+    expect([second.landingUrl, third.landingUrl]).toEqual([first.landingUrl, first.landingUrl])
+    expect(t.opened).toHaveLength(3)
+    expect(new Set(t.opened.map(({ token }) => token)).size).toBe(1)
     const other = await t.openServer(null, "http://localhost:4000")
     expect(other.page.id).not.toBe(first.page.id)
+  })
+
+  test.each([
+    ["/a%20file/%23", "/a%20file/%23"],
+    ["?step=2", "/?step=2"],
+    ["#pay", "/#pay"],
+    ["/?#", "/"],
+  ])("open with server URL suffix %s returns %s", async (requested, expected) => {
+    const t = setup()
+    const { page, url } = await t.openServer(null, `${devServer}${requested}`)
+    expect(url).toBe(`${page.origin}${expected}`)
+  })
+
+  test("concurrent opens of different paths and a duplicate share one page and token", async () => {
+    const t = setup()
+    const [first, second, duplicate] = await Promise.all([
+      t.openServer(null, `${devServer}/account`),
+      t.openServer(null, `${devServer}/checkout?step=2#pay`),
+      t.openServer(null, `${devServer}/account`),
+    ])
+    expect(t.pages.list().map(({ page }) => page.id)).toEqual([first.page.id])
+    expect(second.page.id).toBe(first.page.id)
+    expect(second.landingUrl).toBe(first.landingUrl)
+    expect(duplicate).toEqual(first)
   })
 
   test("open by a resolved owner pairs the page and returns a landing fragment LandingFragment parses", async () => {
@@ -1430,25 +1461,165 @@ describe("agent routes", () => {
     })
   })
 
-  test("open by a different owner re-pairs the page and requeues its rounds to that owner", async () => {
+  test.each(["live", "busy", "background", "unknown"] as const)(
+    "open refuses to take over a page whose owner is %s before adding upstreams or changing delivery",
+    async (status) => {
+      const t = setup()
+      const previousOwner =
+        status === "unknown"
+          ? t.owners.register({
+              pid: 4821,
+              label: "first-session",
+              source: "startup",
+              agent: "claude",
+              cwd: projectRoot,
+            }).owner
+          : (await t.startSession(4821, "first-session")).ownerId
+      const second = await t.startSession(5133, "second-session")
+      const initial = await t.post("/open", {
+        target: { kind: "server", upstream: devServer },
+        upstreams: [],
+        identities: [],
+        owner: previousOwner,
+        cwd: projectRoot,
+      })
+      expect(initial.status).toBe(200)
+      const { page } = OpenResult.parse(await initial.json())
+      if (status === "busy") t.owners.setBusy(previousOwner, true)
+      if (status === "background") t.owners.setStopped(previousOwner, { agents: 1, tasks: 0 })
+      expect(t.owners.state(previousOwner).status).toBe(status)
+      const round = t.sendRound(page.id, "Sent to the first session")
+      const messages = t.socket(page.id)
+
+      const request = {
+        target: { kind: "server", upstream: `${devServer}/checkout?step=2#pay` },
+        upstreams: ["http://localhost:5174"],
+        identities: second.identities,
+        owner: null,
+        cwd: projectRoot,
+      }
+      for (const response of await Promise.all([
+        t.post("/open", request),
+        t.post("/open", request),
+      ])) {
+        expect(response.status).toBe(409)
+        expect(await response.text()).toContain(`iter8 attach ${page.id}`)
+      }
+      expect(t.pages.get(page.id)?.page).toEqual(page)
+      expect(t.inbox.round(round.id)).toEqual(round)
+      expect(t.opened).toHaveLength(1)
+      expect(messages).toEqual([])
+    },
+  )
+
+  test("a different owner cannot take over a folder page by opening another file", async () => {
+    const t = setup()
+    const root = await mkdtemp(join(tmpdir(), "iter8-"))
+    directories.push(root)
+    const first = await t.startSession(4821, "first-session")
+    const second = await t.startSession(5133, "second-session")
+    const open = (owner: OwnerId, file: string) =>
+      t.post("/open", {
+        target: { kind: "folder", root, file },
+        upstreams: [],
+        identities: [],
+        owner,
+        cwd: projectRoot,
+      })
+    const initial = await open(first.ownerId, "index.html")
+    expect(initial.status).toBe(200)
+    const { page } = OpenResult.parse(await initial.json())
+
+    const refused = await open(second.ownerId, "about.html")
+    expect(refused.status).toBe(409)
+    expect(await refused.text()).toContain(`iter8 attach ${page.id}`)
+    expect(t.pages.get(page.id)?.page.pairing).toEqual(page.pairing)
+  })
+
+  test("open after the previous owner is gone re-pairs the page and requeues its rounds", async () => {
     const t = setup()
     const first = await t.startSession(4821, "first-session")
     const second = await t.startSession(5133, "second-session")
     const { page } = await t.openServer(first)
     const round = t.sendRound(page.id, "Sent to the first session")
+    const ended = await t.post("/hook/end", { pid: first.pid, label: first.label, reason: "other" })
+    expect(ended.status).toBe(200)
+    expect(t.inbox.round(round.id)?.state.stage).toBe("orphaned")
 
     const reopened = await t.openServer(second)
+    expect(reopened.page.id).toBe(page.id)
     expect(reopened.page.pairing).toEqual({
       owner: second.ownerId,
       generation: PairingGeneration.parse(2),
     })
-    expect(t.inbox.round(round.id)?.owner).toBe(second.ownerId)
+    expect(t.inbox.round(round.id)).toMatchObject({
+      owner: second.ownerId,
+      state: { stage: "queued" },
+    })
     const waited = await t.app.request(`/hook/wait?pid=${second.pid}&timeoutSeconds=0`)
     expect(await waited.json()).toEqual({
       outcome: "woken",
       pointers: [{ roundId: round.id, pageId: page.id, noteCount: 1 }],
     })
   })
+
+  test("open pairs a previously unowned page when a caller resolves", async () => {
+    const t = setup()
+    const unowned = await t.openServer(null)
+    expect(unowned.page.pairing).toBeNull()
+    const session = await t.startSession(4821, "larkspur-session")
+
+    const paired = await t.openServer(session, `${devServer}/checkout`)
+    expect(paired.page.id).toBe(unowned.page.id)
+    expect(paired.page.pairing).toEqual({
+      owner: session.ownerId,
+      generation: PairingGeneration.parse(1),
+    })
+  })
+
+  test("concurrent opens by different owners pair an unowned page only once", async () => {
+    const t = setup()
+    const { page } = await t.openServer(null)
+    const first = await t.startSession(4821, "first-session")
+    const second = await t.startSession(5133, "second-session")
+    const contenders = await Promise.all(
+      [first, second].map(async ({ ownerId }) => ({
+        ownerId,
+        response: await t.post("/open", {
+          target: { kind: "server", upstream: devServer },
+          upstreams: [],
+          identities: [],
+          owner: ownerId,
+          cwd: projectRoot,
+        }),
+      })),
+    )
+    expect(contenders.map(({ response }) => response.status).sort()).toEqual([200, 409])
+    const winner = contenders.find(({ response }) => response.status === 200)
+    if (!winner) throw new Error("No open request succeeded")
+    expect(t.pages.get(page.id)?.page.pairing).toEqual({
+      owner: winner.ownerId,
+      generation: PairingGeneration.parse(1),
+    })
+  })
+
+  test.each(["the same owner", "an ownerless caller"])(
+    "open by %s retains the original pairing and queued round",
+    async (caller) => {
+      const t = setup()
+      const owner = await t.startSession(4821, "larkspur-session")
+      const { page } = await t.openServer(owner)
+      const round = t.sendRound(page.id, "Keep this round queued")
+
+      const reopened = await t.openServer(caller === "the same owner" ? owner : null)
+      expect(reopened.page.id).toBe(page.id)
+      expect(reopened.page.pairing).toEqual({
+        owner: owner.ownerId,
+        generation: PairingGeneration.parse(1),
+      })
+      expect(t.inbox.round(round.id)).toEqual(round)
+    },
+  )
 
   test("attach pairs a page with the resolved owner and refuses without one", async () => {
     const t = setup()
@@ -1533,6 +1704,86 @@ describe("agent routes", () => {
 const waitUrl = (pid: number, seconds: number) => `/hook/wait?pid=${pid}&timeoutSeconds=${seconds}`
 
 describe("hook waits and prompts, in depth", () => {
+  const capCases = (["start", "prompt", "wait"] as const).flatMap((route) =>
+    ([0, 5, 6] as const).map((count) => [route, count] as const),
+  )
+
+  test.each(capCases)(
+    "%s announces at most the five oldest of %i pending rounds",
+    async (route, count) => {
+      const t = setup()
+      const session = await t.startSession(4821, "review-session")
+      const { page } = await t.openServer(session)
+      const pointers = Array.from({ length: count }, (_, i) => {
+        const round = t.sendRound(page.id, `Review ${i + 1}`)
+        return { roundId: round.id, pageId: page.id, noteCount: 1 }
+      })
+      const announcements = () =>
+        t.db.query("SELECT round_id FROM announcements ORDER BY round_id").all()
+      const events = t.socket(page.id)
+      const call = () => {
+        if (route === "wait") return t.app.request(waitUrl(session.pid, 0))
+        if (route === "prompt") return t.post("/hook/prompt", { pid: session.pid })
+        return t.post("/hook/start", {
+          pid: session.pid,
+          label: session.label,
+          source: "resume",
+          agent: "claude",
+          cwd: projectRoot,
+        })
+      }
+      const first = await call()
+      expect(first.status).toBe(200)
+      const firstBody = await first.json()
+      if (route === "wait" && count === 0) {
+        expect(firstBody).toEqual({ outcome: "timeout" })
+      } else {
+        expect(firstBody.pointers).toEqual(pointers.slice(0, 5))
+        if (route === "wait") expect(firstBody.outcome).toBe("woken")
+      }
+      expect(announcements()).toEqual(pointers.slice(0, 5).map((p) => ({ round_id: p.roundId })))
+      expect(events.flatMap((event) => (event.type === "round" ? [event.round.id] : []))).toEqual(
+        pointers.slice(0, 5).map((p) => p.roundId),
+      )
+      if (count === 6) {
+        expect(t.inbox.pending(session.ownerId, session.label)).toEqual(pointers.slice(5))
+        const next = await call()
+        expect(next.status).toBe(200)
+        expect((await next.json()).pointers).toEqual([pointers[5]])
+        expect(announcements()).toEqual(pointers.map((p) => ({ round_id: p.roundId })))
+      }
+    },
+  )
+
+  test("a hook wake announces five rounds and leaves the sixth for the next hook", async () => {
+    const t = setup()
+    const session = await t.startSession(4821, "review-session")
+    const { page } = await t.openServer(session)
+    const waiting = t.app.request(waitUrl(session.pid, 30))
+    await until("the hook wait to arm", () => t.waiters.isArmed(session.ownerId))
+    for (let i = 0; i < 6; i++) t.sendRound(page.id, `Review ${i + 1}`)
+    t.waiters.wake(session.ownerId)
+
+    expect(await (await waiting).json()).toEqual({
+      outcome: "woken",
+      pointers: ["R1", "R2", "R3", "R4", "R5"].map((roundId) => ({
+        roundId,
+        pageId: page.id,
+        noteCount: 1,
+      })),
+    })
+    expect(t.db.query("SELECT round_id FROM announcements ORDER BY round_id").all()).toEqual([
+      { round_id: "R1" },
+      { round_id: "R2" },
+      { round_id: "R3" },
+      { round_id: "R4" },
+      { round_id: "R5" },
+    ])
+    expect(await (await t.post("/hook/prompt", { pid: session.pid })).json()).toEqual({
+      pointers: [{ roundId: "R6", pageId: page.id, noteCount: 1 }],
+    })
+  })
+
   test("a wait pending across a label change announces under the label current when it wakes", async () => {
     const t = setup()
     const session = await t.startSession(4821, "first-context")
@@ -2099,6 +2350,327 @@ describe("agent routes, in depth", () => {
       const response = await t.post(path, body)
       expect({ path, status: response.status }).toEqual({ path, status: 400 })
     }
+  })
+})
+
+describe("agent round delivery confirmation", () => {
+  async function deliverySetup() {
+    let time = 0
+    const t = setup(() => time)
+    const session = await t.startSession(4821, "offer-context")
+    const { page } = await t.openServer(session)
+    const events = t.socket(page.id)
+    const waitUrl = `/agent/wait?owner=${session.ownerId}&timeoutSeconds=1`
+    const poll = async (delivery = "&delivery=confirm") => {
+      const abort = new AbortController()
+      const request = t.app.request(waitUrl + delivery, { signal: abort.signal })
+      // Keep empty polls from waiting for the request deadline.
+      abort.abort()
+      const response = await request
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    return {
+      ...t,
+      session,
+      page,
+      waitUrl,
+      poll,
+      advance(ms: number) {
+        time += ms
+      },
+      confirm: (rounds: string[]) => t.post("/agent/delivered", { owner: session.ownerId, rounds }),
+      announcements: () =>
+        t.db.query("SELECT round_id, label FROM announcements ORDER BY round_id, label").all(),
+      roundEvents: () => events.filter((event) => event.type === "round"),
+      events,
+    }
+  }
+
+  const cancelled = { outcome: "cancelled" }
+  const deliveryFor = (round: Round, label: string | null = "offer-context") => ({
+    kind: "round",
+    ...(label && { label }),
+    pointer: { roundId: round.id, pageId: round.pageId, noteCount: 1 },
+    text: `Review round ${round.id} from ${round.pageId} · 1 note — run \`iter8 show ${round.id}\``,
+  })
+
+  test("concurrent confirm waits offer a round once, then re-offer at exactly 60 seconds", async () => {
+    const t = await deliverySetup()
+    const round = t.sendRound(t.page.id, "Review this")
+    const offer = { outcome: "deliver", deliveries: [deliveryFor(round)] }
+    const polls = await Promise.all([t.poll(), t.poll()])
+    expect(polls.filter((poll) => poll.outcome === "deliver")).toEqual([offer])
+    expect(polls.filter((poll) => poll.outcome !== "deliver")).toEqual([cancelled])
+    expect(t.announcements()).toEqual([])
+    expect(t.roundEvents()).toEqual([])
+    expect(t.inbox.round(round.id)?.state.stage).toBe("queued")
+
+    t.advance(59_999)
+    expect(await t.poll()).toEqual(cancelled)
+    t.advance(1)
+    expect(await t.poll()).toEqual(offer)
+    expect(await t.poll()).toEqual(cancelled)
+    expect(t.announcements()).toEqual([])
+    expect(t.roundEvents()).toEqual([])
+
+    const confirmation = await t.confirm([round.id])
+    expect(confirmation.status).toBe(200)
+    expect(await confirmation.json()).toEqual({ ok: true })
+    expect(t.announcements()).toEqual([{ round_id: round.id, label: "offer-context" }])
+    expect(t.roundEvents()).toEqual([
+      {
+        type: "round",
+        round: expect.objectContaining({
+          id: round.id,
+          state: expect.objectContaining({ stage: "announced" }),
+        }),
+      },
+    ])
+    t.advance(60_001)
+    expect(await t.poll()).toEqual(cancelled)
+  })
+
+  test("confirm wait holds a busy round and wakes to offer it after the owner turns idle", async () => {
+    const t = await deliverySetup()
+    expect(await t.poll()).toEqual(cancelled)
+    const owner = t.session.ownerId
+    await t.post("/agent/turn", { owner, state: "busy" })
+    const round = t.sendRound(t.page.id, "Review when idle")
+    expect(await t.poll()).toEqual(cancelled)
+    t.advance(5_001)
+    const wait = t.app.request(t.waitUrl + "&delivery=confirm")
+    await until("the busy mod wait to arm", () => t.waiters.isArmed(owner))
+    await t.post("/agent/turn", { owner, state: "idle" })
+    expect(await (await wait).json()).toEqual({
+      outcome: "deliver",
+      deliveries: [deliveryFor(round)],
+    })
+    expect(t.announcements()).toEqual([])
+    expect(t.roundEvents()).toEqual([])
+  })
+
+  test("confirm waits offer other pending rounds and still deliver page messages", async () => {
+    const t = await deliverySetup()
+    const first = t.sendRound(t.page.id, "Already offered")
+    expect(await t.poll()).toEqual({ outcome: "deliver", deliveries: [deliveryFor(first)] })
+    const next = t.sendRound(t.page.id, "Still pending")
+    const key = IdempotencyKey.parse("confirm-message-key")
+    const message = t.inbox.conversation.post(t.page.id, t.session.ownerId, {
+      generation: t.page.pairing?.generation ?? PairingGeneration.parse(0),
+      idempotencyKey: key,
+      text: "Check mobile spacing",
+    })
+    expect(await t.poll()).toEqual({
+      outcome: "deliver",
+      deliveries: [
+        deliveryFor(next),
+        {
+          kind: "page-message",
+          messageId: message.id,
+          pageId: t.page.id,
+          text: formatPageMessage(message),
+        },
+      ],
+    })
+    expect(t.events.filter((event) => event.type === "message")).toEqual([
+      {
+        type: "message",
+        message: {
+          ...message,
+          author: {
+            kind: "page",
+            idempotencyKey: key,
+            delivery: { status: "delivered", at: "2026-10-09T18:00:00.000Z" },
+          },
+        },
+      },
+    ])
+    expect(t.announcements()).toEqual([])
+    expect(t.roundEvents()).toEqual([])
+  })
+
+  test.each([1, 60_001])(
+    "confirmation at %i ms records the offered label across a relabel",
+    async (elapsed) => {
+      const t = await deliverySetup()
+      const round = t.sendRound(t.page.id, "Review across contexts")
+      const offer = { outcome: "deliver", deliveries: [deliveryFor(round)] }
+      expect(await t.poll()).toEqual(offer)
+      t.advance(elapsed)
+      t.owners.register({
+        pid: t.session.pid,
+        label: "new-context",
+        source: "clear",
+        agent: "claude",
+        cwd: projectRoot,
+      })
+      if (elapsed === 1) expect(await t.poll()).toEqual(cancelled)
+      expect((await t.confirm([round.id])).status).toBe(200)
+      expect(t.announcements()).toEqual([{ round_id: round.id, label: "offer-context" }])
+      expect(await t.poll()).toEqual({
+        outcome: "deliver",
+        deliveries: [deliveryFor(round, "new-context")],
+      })
+      expect((await t.confirm([round.id])).status).toBe(200)
+      expect(t.announcements()).toEqual([
+        { round_id: round.id, label: "new-context" },
+        { round_id: round.id, label: "offer-context" },
+      ])
+    },
+  )
+
+  test("confirmation processes the batch once and ignores missing and other owners' rounds", async () => {
+    const t = await deliverySetup()
+    const round = t.sendRound(t.page.id, "Offered")
+    expect(await t.poll()).toEqual({ outcome: "deliver", deliveries: [deliveryFor(round)] })
+    const fallback = t.sendRound(t.page.id, "No offer yet")
+    const other = await t.startSession(5133, "other-session")
+    const otherPage = (await t.openServer(other, "http://localhost:4000")).page
+    const foreign = t.sendRound(otherPage.id, "Review for the other owner")
+    const otherEvents = t.socket(otherPage.id)
+    await t.post("/show", { round: round.id, identities: t.session.identities, owner: null })
+    t.events.length = 0
+
+    const ids = [round.id, fallback.id, round.id, foreign.id, "R404"]
+    for (const response of await Promise.all([t.confirm(ids), t.confirm(ids)])) {
+      expect(response.status).toBe(200)
+      expect(await response.json()).toEqual({ ok: true })
+    }
+    expect(t.announcements()).toEqual([
+      { round_id: round.id, label: t.session.label },
+      { round_id: fallback.id, label: t.session.label },
+    ])
+    expect(t.roundEvents().map((event) => [event.round.id, event.round.state.stage])).toEqual([
+      [round.id, "claimed"],
+      [fallback.id, "announced"],
+    ])
+    expect(otherEvents).toEqual([])
+    expect(t.inbox.round(foreign.id)?.state.stage).toBe("queued")
+  })
+
+  test("legacy waits announce at hand-out even when a confirm lease exists", async () => {
+    const t = await deliverySetup()
+    const round = t.sendRound(t.page.id, "Review using either mode")
+    expect(await t.poll()).toEqual({ outcome: "deliver", deliveries: [deliveryFor(round)] })
+    expect(await t.poll("")).toEqual({
+      outcome: "deliver",
+      deliveries: [deliveryFor(round, null)],
+    })
+    expect(t.announcements()).toEqual([{ round_id: round.id, label: "offer-context" }])
+    expect(t.roundEvents().map((event) => [event.round.id, event.round.state.stage])).toEqual([
+      [round.id, "announced"],
+    ])
+    expect((await t.confirm([round.id])).status).toBe(200)
+    expect(t.roundEvents()).toHaveLength(1)
+    expect(await t.poll("")).toEqual(cancelled)
+  })
+
+  test("hook routes leave a leased round to the confirm wait, and take it again once the lease lapses", async () => {
+    const t = await deliverySetup()
+    const first = t.sendRound(t.page.id, "Ordinary")
+    const second = t.sendRound(t.page.id, "Urgent")
+    t.inbox.sendNow(t.page.id, second.id)
+    expect(await t.poll()).toEqual({
+      outcome: "deliver",
+      deliveries: [deliveryFor(first), deliveryFor(second)],
+    })
+    const { pid } = t.session
+    const tool = async () => (await (await t.post("/hook/tool", { pid })).json()).pointers
+    const prompt = async () => (await (await t.post("/hook/prompt", { pid })).json()).pointers
+    expect(await tool()).toEqual([])
+    expect(await prompt()).toEqual([])
+    expect(t.announcements()).toEqual([])
+    expect(t.roundEvents()).toEqual([])
+
+    expect((await t.confirm([first.id])).status).toBe(200)
+    expect(await tool()).toEqual([])
+    expect(t.announcements()).toEqual([{ round_id: first.id, label: "offer-context" }])
+
+    t.advance(60_001)
+    expect(await tool()).toEqual([{ roundId: second.id, pageId: t.page.id, noteCount: 1 }])
+    expect(t.announcements()).toEqual([
+      { round_id: first.id, label: "offer-context" },
+      { round_id: second.id, label: "offer-context" },
+    ])
+  })
+
+  test("unknown and gone owners get the same refusal from confirmation and wait", async () => {
+    const t = await deliverySetup()
+    const round = t.sendRound(t.page.id, "Keep this round")
+    expect(await t.poll()).toEqual({ outcome: "deliver", deliveries: [deliveryFor(round)] })
+    await t.post("/hook/end", { pid: t.session.pid, label: t.session.label, reason: "logout" })
+    for (const [owner, status, message] of [
+      ["unknown-owner", 404, "Unknown owner unknown-owner"],
+      [t.session.ownerId, 409, `Owner ${t.session.ownerId} is gone`],
+    ] as const) {
+      const wait = await t.app.request(
+        `/agent/wait?owner=${owner}&timeoutSeconds=1&delivery=confirm`,
+      )
+      const ack = await t.post("/agent/delivered", { owner, rounds: [round.id] })
+      expect([wait.status, ack.status]).toEqual([status, status])
+      expect([await wait.text(), await ack.text()]).toEqual([message, message])
+    }
+    expect(t.announcements()).toEqual([])
+    expect(t.roundEvents().map((event) => event.round.state.stage)).toEqual(["orphaned"])
+  })
+
+  test.each(["", "legacy", "CONFIRM"])("wait rejects delivery=%j", async (value) => {
+    const t = await deliverySetup()
+    t.sendRound(t.page.id, "Still waiting")
+    expect((await t.app.request(`${t.waitUrl}&delivery=${value}`)).status).toBe(400)
+    expect(t.announcements()).toEqual([])
+  })
+
+  test.each([
+    {},
+    { rounds: ["R1"] },
+    { owner: "", rounds: ["R1"] },
+    { owner: "owner-test" },
+    { owner: "owner-test", rounds: null },
+    { owner: "owner-test", rounds: [] },
+    { owner: "owner-test", rounds: "R1" },
+    { owner: "owner-test", rounds: ["R1", "R0"] },
+    { owner: "owner-test", rounds: ["R-1"] },
+  ])("confirmation rejects malformed body %j", async (body) => {
+    const t = setup()
+    expect((await t.post("/agent/delivered", body)).status).toBe(400)
+    expect(t.db.query("SELECT round_id FROM announcements").all()).toEqual([])
+  })
+
+  test("property: any interleaving of waits, confirmations and expiries announces only after confirmation and never loses a round", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(fc.constantFrom("wait", "confirm", "expire"), { maxLength: 20 }),
+        async (operations) => {
+          const t = await deliverySetup()
+          const round = t.sendRound(t.page.id, "Review under retry")
+          const offer = { outcome: "deliver", deliveries: [deliveryFor(round)] }
+          let confirmed = false
+          for (const operation of operations) {
+            if (operation === "wait") {
+              const result = await t.poll()
+              if (confirmed || result.outcome === "cancelled") expect(result).toEqual(cancelled)
+              else expect(result).toEqual(offer)
+            } else if (operation === "confirm") {
+              const response = await t.confirm([round.id])
+              expect(response.status).toBe(200)
+              expect(await response.json()).toEqual({ ok: true })
+              confirmed = true
+            } else {
+              t.advance(60_000)
+            }
+            expect(t.announcements()).toEqual(
+              confirmed ? [{ round_id: round.id, label: "offer-context" }] : [],
+            )
+            expect(t.roundEvents()).toHaveLength(confirmed ? 1 : 0)
+          }
+          t.advance(60_001)
+          expect(await t.poll()).toEqual(confirmed ? cancelled : offer)
+        },
+      ),
+      { numRuns: 40 },
+    )
   })
 })
 

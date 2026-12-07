@@ -1,6 +1,6 @@
 import { z } from "zod"
 import { ChatSetting, ConversationMessage, MessageText } from "./conversation"
-import { MessageId, OwnerId } from "./ids"
+import { MessageId, OwnerId, RoundId } from "./ids"
 import { Ok } from "./overlay-api"
 import { Page } from "./page"
 import { LiveSession, ProcessIdentity } from "./pairing"
@@ -13,11 +13,18 @@ export const AGENT_WAIT_MAX_SECONDS = 25
 export const AgentWaitQuery = z.object({
   owner: OwnerId,
   timeoutSeconds: z.string().regex(/^(?:[1-9]|1[0-9]|2[0-5])$/),
+  delivery: z.literal("confirm").optional(),
 })
 export type AgentWaitQuery = z.infer<typeof AgentWaitQuery>
 
 export const AgentDelivery = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("round"), pointer: RoundPointer, text: z.string().min(1) }),
+  z.object({
+    kind: z.literal("round"),
+    pointer: RoundPointer,
+    text: z.string().min(1),
+    /** The session label a confirm wait offers the round under; a legacy wait omits it. */
+    label: z.string().min(1).optional(),
+  }),
   z.object({
     kind: z.literal("page-message"),
     messageId: MessageId,
@@ -69,6 +76,9 @@ export type TranscriptResult = z.infer<typeof TranscriptResult>
 export const TurnRequest = z.object({ owner: OwnerId, state: z.enum(["busy", "idle"]) })
 export type TurnRequest = z.infer<typeof TurnRequest>
 
+export const DeliveredRequest = z.object({ owner: OwnerId, rounds: z.array(RoundId).min(1) })
+export type DeliveredRequest = z.infer<typeof DeliveredRequest>
+
 export const HookToolRequest = ProcessIdentity.pick({ pid: true })
 export type HookToolRequest = z.infer<typeof HookToolRequest>
 
@@ -93,6 +103,7 @@ export const AGENT_ROUTES = {
     response: TranscriptResult,
   },
   turn: { method: "POST", path: "/agent/turn", request: TurnRequest, response: Ok },
+  delivered: { method: "POST", path: "/agent/delivered", request: DeliveredRequest, response: Ok },
   hookTool: {
     method: "POST",
     path: "/hook/tool",

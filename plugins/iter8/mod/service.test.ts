@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing';
 import {
-  attach, parseWaitResult, reportTurn, sendTranscript, state, wait,
+  attach, confirmDelivered, parseWaitResult, reportTurn, sendTranscript, state, wait,
   type ServiceHost, type ServiceSession,
 } from './service';
 import type { TranscriptRow } from './transcript';
@@ -53,6 +53,7 @@ function fakeHost(opts: {
 }) {
   const fetches: FetchCall[] = [];
   const runs: RunCall[] = [];
+  const debugMessages: string[] = [];
   const host: ServiceHost = {
     http: {
       async fetch(url, init) {
@@ -70,8 +71,9 @@ function fakeHost(opts: {
         return canned;
       },
     },
+    debug: message => void debugMessages.push(message),
   };
-  return { host, fetches, runs };
+  return { host, fetches, runs, debugMessages };
 }
 
 function statusRun(exitCode: number, stdout: string, stderr = '') {
@@ -151,12 +153,12 @@ test('no attach reason repeats stdout or stderr text', async () => {
   if (rejected.kind === 'not-ready') expect(rejected.reason.includes(secret)).toBe(false);
 });
 
-test('wait sends GET /agent/wait with the encoded owner and 25 s over the control socket', async () => {
+test('wait opts into confirmation with the encoded owner and 25 s over the control socket', async () => {
   const { host, fetches } = fakeHost({ fetch: { status: 200, text: JSON.stringify({ outcome: 'timeout' }) } });
   const session = { ...SESSION, owner: 'O a&b' };
   expect(await wait(host, session)).toEqual({ kind: 'timeout' });
   expect(fetches.length).toBe(1);
-  expect(fetches[0].url).toBe('http://iter8/agent/wait?owner=O%20a%26b&timeoutSeconds=25');
+  expect(fetches[0].url).toBe('http://iter8/agent/wait?owner=O%20a%26b&timeoutSeconds=25&delivery=confirm');
   expect(fetches[0].init?.method).toBe('GET');
   expect(fetches[0].init?.socketPath).toBe(SESSION.socketPath);
   expect(fetches[0].init?.body).toBeUndefined();
@@ -232,6 +234,14 @@ test('parseWaitResult keeps only the valid deliveries of a mixed body, in order'
   });
 });
 
+test('parseWaitResult keeps the offered session label of a round and ignores an unusable one', () => {
+  const labelled = { ...ROUND_DELIVERY, label: 'after-clear' };
+  expect(parseWaitResult({ outcome: 'deliver', deliveries: [labelled, { ...ROUND_DELIVERY, label: 7 }, { ...ROUND_DELIVERY, label: '' }] })).toEqual({
+    kind: 'deliver',
+    deliveries: [labelled, ROUND_DELIVERY, ROUND_DELIVERY],
+  });
+});
+
 test('parseWaitResult turns a deliver with nothing valid into a timeout', () => {
   expect(parseWaitResult({ outcome: 'deliver', deliveries: [{ kind: 'reaction' }, null] })).toEqual({ kind: 'timeout' });
   expect(parseWaitResult({ outcome: 'deliver', deliveries: [] })).toEqual({ kind: 'timeout' });
@@ -261,6 +271,43 @@ test('reportTurn posts the owner and state as JSON and maps the status', async (
   expect(await reportTurn(fakeHost({ fetch: { status: 409, text: '' } }).host, SESSION, 'idle')).toBe('owner-gone');
   expect(await reportTurn(fakeHost({ fetch: { status: 500, text: '' } }).host, SESSION, 'idle')).toBe('error');
   expect(await reportTurn(fakeHost({ fetch: new Error('closed') }).host, SESSION, 'idle')).toBe('error');
+});
+
+test('confirmDelivered posts the owner and every supplied round id once over the control socket', async () => {
+  const { host, fetches, debugMessages } = fakeHost({ fetch: { status: 200, text: '{"ok":true}' } });
+  await confirmDelivered(host, SESSION, ['R4', 'R5']);
+  expect(fetches.length).toBe(1);
+  const [fetch] = fetches;
+  const init = fetch?.init;
+  expect(fetch?.url).toBe('http://iter8/agent/delivered');
+  expect(init?.method).toBe('POST');
+  expect(init?.socketPath).toBe(SESSION.socketPath);
+  expect(init?.headers).toEqual({ 'content-type': 'application/json' });
+  expect(JSON.parse(init?.body ?? 'null')).toEqual({ owner: 'O-4f2a', rounds: ['R4', 'R5'] });
+  expect(debugMessages).toEqual([]);
+});
+
+test('confirmDelivered sends no request for an empty list', async () => {
+  const { host, fetches, debugMessages } = fakeHost({});
+  await confirmDelivered(host, SESSION, []);
+  expect(fetches).toEqual([]);
+  expect(debugMessages).toEqual([]);
+});
+
+for (const status of [404, 409, 500]) {
+  test(`confirmDelivered treats HTTP ${status} as a debug-only failure without retrying`, async () => {
+    const { host, fetches, debugMessages } = fakeHost({ fetch: { status, text: 'private response' } });
+    expect(await confirmDelivered(host, SESSION, ['R4'])).toBeUndefined();
+    expect(fetches.length).toBe(1);
+    expect(debugMessages).toEqual([`iter8 delivery confirmation answered ${status}`]);
+  });
+}
+
+test('confirmDelivered logs a closed socket without throwing, retrying or exposing the rejection text', async () => {
+  const { host, fetches, debugMessages } = fakeHost({ fetch: new Error('private socket error') });
+  expect(await confirmDelivered(host, SESSION, ['R4'])).toBeUndefined();
+  expect(fetches.length).toBe(1);
+  expect(debugMessages).toEqual(['iter8 delivery confirmation request failed']);
 });
 
 function note(id: string, status: string, over: Record<string, unknown> = {}) {

@@ -27,6 +27,7 @@ function draft(id: string, target: Target) {
     ...noteJson,
     id,
     pageId: "mockpage",
+    capture: { ...noteJson.capture, url: new URL("/", noteJson.capture.url).href },
     target: {
       kind: "element",
       anchor: { box: { x: 0, y: 0, width: 100, height: 30 }, renderGeneration: 0, ...target },

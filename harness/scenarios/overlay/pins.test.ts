@@ -29,6 +29,7 @@ function draft(id: string, target: Target, extra: Record<string, unknown> = {}) 
     ...noteJson,
     id,
     pageId: "mockpage",
+    capture: { ...noteJson.capture, url: new URL("/", noteJson.capture.url).href },
     target: { kind: "element", anchor: anchor(target) },
     ...extra,
   })

@@ -12,6 +12,7 @@ export type PageRecord = { page: Page; token: PageToken; projectRoot: string }
 export type HostMatch = { record: PageRecord; upstream: string | null; primary: boolean }
 export type Pages = {
   open(input: OpenPage): PageRecord
+  getByTarget(input: Pick<OpenPage, "projectRoot" | "target">): PageRecord | null
   match(hostname: string, port: number): HostMatch | null
   get(pageId: PageId): PageRecord | null
   verifyToken(record: PageRecord, token: string | null): boolean
@@ -103,6 +104,12 @@ export function randomPageToken(): PageToken {
   return PageToken.parse(randomBytes(32).toString("base64url"))
 }
 
+function normalizeTarget(target: OpenPage["target"]): string {
+  return target.kind === "server"
+    ? new URL(HttpUrl.parse(target.upstream)).origin
+    : realpathSync(target.root)
+}
+
 export function createPages(db: Database, deps: { randomToken: () => PageToken }): Pages {
   const columns = "id, token, project_root, target_kind, target, port, owner_id, generation"
   const byId = db.query<PageRow, [string]>(`SELECT ${columns} FROM pages WHERE id = ?`)
@@ -153,10 +160,7 @@ export function createPages(db: Database, deps: { randomToken: () => PageToken }
 
   const open = db.transaction((input: OpenPage): PageRecord => {
     const ports = pool(input.poolPorts)
-    const target =
-      input.target.kind === "server"
-        ? new URL(HttpUrl.parse(input.target.upstream)).origin
-        : realpathSync(input.target.root)
+    const target = normalizeTarget(input.target)
     const incomingExtras =
       input.target.kind === "server"
         ? [...new Set(input.target.extras.map((url) => new URL(HttpUrl.parse(url)).origin))]
@@ -233,6 +237,10 @@ export function createPages(db: Database, deps: { randomToken: () => PageToken }
 
   return {
     open: (input) => open.immediate(input),
+    getByTarget({ projectRoot, target }) {
+      const row = byTarget.get(projectRoot, target.kind, normalizeTarget(target))
+      return row ? record(row) : null
+    },
     get(pageId) {
       const row = byId.get(pageId)
       return row ? record(row) : null

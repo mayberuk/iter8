@@ -1,0 +1,16 @@
+{
+  "intent": "change",
+  "body": "Make the upgrade button the same height as the plan toggle.",
+  "target": {
+    "kind": "element",
+    "anchor": {
+      "selector": ["app-shell", "pricing-card[data-plan='pro']", "button.cta"],
+      "role": "button",
+      "name": "Upgrade to Pro",
+      "box": { "x": 48, "y": 420, "width": 140, "height": 40 },
+      "renderGeneration": 3
+    }
+  },
+  "anchorStatus": "anchored",
+  "idempotencyKey": "pricing-draft-1829"
+}

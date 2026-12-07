@@ -116,6 +116,120 @@ test('enqueue appends well-formed deliveries in order and returns the malformed 
   expect(enqueue(queue, []).queue).toEqual(queue);
 });
 
+test('enqueue ignores a duplicate round id within a batch, even when the pointer text differs', () => {
+  const first = round('R12', POINTER_PLURAL);
+  const duplicate = round('R12', 'Review round R12 from larkspur · 3 notes — run `iter8 show R12`');
+  const result = enqueue(emptyQueue, [first, duplicate]);
+  expect(result.queue.waiting).toEqual([first]);
+  expect(result.dropped).toEqual([]);
+  expect(result.reconfirm).toEqual([]);
+});
+
+test('enqueue silently ignores a round already waiting from a previous batch', () => {
+  const first = round('R12', POINTER_PLURAL);
+  const queued = enqueue(emptyQueue, [first]).queue;
+  const result = enqueue(queued, [round('R12', POINTER_PLURAL)]);
+  expect(result.queue).toEqual(queued);
+  expect(result.dropped).toEqual([]);
+  expect(result.reconfirm).toEqual([]);
+});
+
+test('enqueue silently ignores an in-flight round and still queues a different round', () => {
+  const first = round('R12', POINTER_PLURAL);
+  const next = round('R13', 'Review round R13 from larkspur · 2 notes — run `iter8 show R13`');
+  const started = startNext(enqueue(emptyQueue, [first]).queue).queue;
+  const result = enqueue(started, [round('R12', POINTER_PLURAL), next]);
+  expect(result.queue.inFlight).toEqual(first);
+  expect(result.queue.waiting).toEqual([next]);
+  expect(result.dropped).toEqual([]);
+  expect(result.reconfirm).toEqual([]);
+});
+
+test('enqueue only reconfirms a successfully submitted round, once per batch', () => {
+  const first = round('R12', POINTER_PLURAL);
+  const submitted = finishCurrent(startNext(enqueue(emptyQueue, [first]).queue).queue, true);
+  const result = enqueue(submitted, [first, round('R12', POINTER_PLURAL)]);
+  expect(result.queue.waiting).toEqual([]);
+  expect(result.queue.inFlight).toBeNull();
+  expect(result.dropped).toEqual([]);
+  expect(result.reconfirm).toEqual(['R12']);
+  expect(enqueue(emptyQueue, [first]).queue.waiting).toEqual([first]);
+});
+
+type Owned = AgentDelivery & { session: { owner: string } };
+
+function ownedRound(id: string, owner: string): Owned {
+  return { kind: 'round', pointer: pointer(id, 'larkspur', 2), text: `Review round ${id} from larkspur · 2 notes — run \`iter8 show ${id}\``, session: { owner } };
+}
+
+test('a round submitted under one owner is submitted again, not reconfirmed, when offered to another owner', () => {
+  const first = ownedRound('R4', 'O-4f2a');
+  const submitted = finishCurrent(startNext(enqueue(emptyQueue as SubmitQueue<Owned>, [first]).queue).queue, true);
+
+  const sameOwner = enqueue(submitted, [ownedRound('R4', 'O-4f2a')]);
+  expect(sameOwner.queue.waiting).toEqual([]);
+  expect(sameOwner.reconfirm).toEqual(['R4']);
+
+  const offered = ownedRound('R4', 'O-next');
+  const otherOwner = enqueue(submitted, [offered]);
+  expect(otherOwner.queue.waiting).toEqual([offered]);
+  expect(otherOwner.reconfirm).toEqual([]);
+
+  const resubmitted = finishCurrent(startNext(otherOwner.queue).queue, true);
+  expect(enqueue(resubmitted, [ownedRound('R4', 'O-next')]).reconfirm).toEqual(['R4']);
+  expect(enqueue(resubmitted, [ownedRound('R4', 'O-4f2a')]).reconfirm).toEqual(['R4']);
+});
+
+test('a malformed re-offer of an accepted round is dropped without reconfirming', () => {
+  const first = round('R12', POINTER_PLURAL);
+  const submitted = finishCurrent(startNext(enqueue(emptyQueue, [first]).queue).queue, true);
+  const malformed = round('R12', 'not a pointer');
+  const result = enqueue(submitted, [malformed]);
+  expect(result.queue.waiting).toEqual([]);
+  expect(result.dropped).toEqual([malformed]);
+  expect(result.reconfirm).toEqual([]);
+});
+
+test('a rejected round stays eligible for another submit', () => {
+  const first = round('R12', POINTER_PLURAL);
+  const rejected = finishCurrent(startNext(enqueue(emptyQueue, [first]).queue).queue, false);
+  const result = enqueue(rejected, [first]);
+  expect(startNext(result.queue).submit).toEqual(first);
+  expect(result.reconfirm).toEqual([]);
+});
+
+test('enqueue retains the last 100 accepted rounds and evicts by submit order', () => {
+  const earliest = round('R1', 'Review round R1 from larkspur · 2 notes — run `iter8 show R1`');
+  const second = round('R2', 'Review round R2 from larkspur · 2 notes — run `iter8 show R2`');
+  const extra = round('R101', 'Review round R101 from larkspur · 2 notes — run `iter8 show R101`');
+  let queue: SubmitQueue = emptyQueue;
+  for (let n = 1; n <= 100; n++) {
+    const delivery = round(`R${n}`, `Review round R${n} from larkspur · 2 notes — run \`iter8 show R${n}\``);
+    queue = finishCurrent(startNext(enqueue(queue, [delivery]).queue).queue, true);
+  }
+  const replay = enqueue(queue, [earliest]);
+  expect(replay.queue.waiting).toEqual([]);
+  expect(replay.reconfirm).toEqual(['R1']);
+
+  const message = pageMessage('M9', 'larkspur', PAGE_MESSAGE_TEXT);
+  const afterMessage = finishCurrent(startNext(enqueue(replay.queue, [message]).queue).queue, true);
+  const rejected = finishCurrent(startNext(enqueue(afterMessage, [extra]).queue).queue, false);
+  expect(enqueue(rejected, [earliest]).reconfirm).toEqual(['R1']);
+
+  const afterExtra = finishCurrent(startNext(enqueue(rejected, [extra]).queue).queue, true);
+  const afterEviction = enqueue(afterExtra, [earliest, second, extra]);
+  expect(afterEviction.queue.waiting).toEqual([earliest]);
+  expect(afterEviction.reconfirm).toEqual(['R2', 'R101']);
+});
+
+test('repeated page messages still enter the queue unchanged', () => {
+  const message = pageMessage('M9', 'larkspur', PAGE_MESSAGE_TEXT);
+  const submitted = finishCurrent(startNext(enqueue(emptyQueue, [message]).queue).queue, true);
+  const result = enqueue(submitted, [message, message]);
+  expect(result.queue.waiting).toEqual([message, message]);
+  expect(result.reconfirm).toEqual([]);
+});
+
 test('startNext hands out the head only when nothing is in flight, and marks it in flight', () => {
   const first = round('R12', POINTER_PLURAL);
   const second = pageMessage('M9', 'larkspur', PAGE_MESSAGE_TEXT);
@@ -125,7 +239,7 @@ test('startNext hands out the head only when nothing is in flight, and marks it 
 
   const started = startNext(queued);
   expect(started.submit).toEqual(first);
-  expect(started.queue).toEqual({ waiting: [second], inFlight: first });
+  expect(started.queue).toEqual({ ...emptyQueue, waiting: [second], inFlight: first });
 
   const blocked = startNext(started.queue);
   expect(blocked.submit).toBeNull();
@@ -136,10 +250,10 @@ test('finishCurrent clears the in-flight item so the next one can start, and is 
   const first = round('R12', POINTER_PLURAL);
   const second = pageMessage('M9', 'larkspur', PAGE_MESSAGE_TEXT);
   const started = startNext(enqueue(emptyQueue, [first, second]).queue).queue;
-  const finished = finishCurrent(started);
-  expect(finished).toEqual({ waiting: [second], inFlight: null });
+  const finished = finishCurrent(started, true);
+  expect(finished).toEqual({ ...emptyQueue, waiting: [second], recentlySubmitted: ['R12'] });
   expect(startNext(finished).submit).toEqual(second);
-  expect(finishCurrent(emptyQueue)).toEqual(emptyQueue);
+  expect(finishCurrent(emptyQueue, true)).toEqual(emptyQueue);
 });
 
 test('an enqueue while a delivery is in flight leaves the in-flight item alone', () => {
@@ -207,7 +321,7 @@ test('every operation sequence up to length 6 keeps the queue FIFO, single-fligh
           open = true;
         }
       } else {
-        queue = finishCurrent(queue);
+        queue = finishCurrent(queue, true);
         open = false;
       }
       expect([label, queue.inFlight !== null]).toEqual([label, open]);
@@ -218,4 +332,28 @@ test('every operation sequence up to length 6 keeps the queue FIFO, single-fligh
     checked += 1;
   }
   expect(checked).toBe(1 + 5 + 25 + 125 + 625 + 3125 + 15625);
+});
+
+test('a round still waiting under the old owner is retargeted to the new owner instead of queued twice', () => {
+  const next = ownedRound('R5', 'O-4f2a');
+  const queued = enqueue(emptyQueue as SubmitQueue<Owned>, [ownedRound('R4', 'O-4f2a'), next]).queue;
+  const offered = ownedRound('R5', 'O-next');
+  const result = enqueue(queued, [offered]);
+  expect(result.queue.waiting).toEqual([ownedRound('R4', 'O-4f2a'), offered]);
+  expect(result.reconfirm).toEqual([]);
+  expect(enqueue(result.queue, [ownedRound('R5', 'O-next')]).queue.waiting).toEqual(result.queue.waiting);
+});
+
+test('a submitted round re-offered under a new session label is submitted again, not reconfirmed', () => {
+  const labelled = (label: string): Owned => ({ ...ownedRound('R4', 'O-4f2a'), label });
+  const submitted = finishCurrent(startNext(enqueue(emptyQueue as SubmitQueue<Owned>, [labelled('before-clear')]).queue).queue, true);
+
+  const sameLabel = enqueue(submitted, [labelled('before-clear')]);
+  expect(sameLabel.queue.waiting).toEqual([]);
+  expect(sameLabel.reconfirm).toEqual(['R4']);
+
+  const offered = labelled('after-clear');
+  const newLabel = enqueue(submitted, [offered]);
+  expect(newLabel.queue.waiting).toEqual([offered]);
+  expect(newLabel.reconfirm).toEqual([]);
 });

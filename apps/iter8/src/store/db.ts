@@ -5,10 +5,12 @@ import { dirname } from "node:path"
 import { MachineId } from "@iter8/protocol"
 import initialSchema from "./migrations/001_init.sql" with { type: "text" }
 import conversationSchema from "./migrations/002_conversation.sql" with { type: "text" }
+import draftKeysSchema from "./migrations/003_draft_keys.sql" with { type: "text" }
 
 const migrations = [
   { version: 1, sql: initialSchema },
   { version: 2, sql: conversationSchema },
+  { version: 3, sql: draftKeysSchema },
 ] as const
 
 export const LATEST_MIGRATION_VERSION: number = migrations[migrations.length - 1]?.version ?? 0

@@ -353,6 +353,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   let nextToastId = 1
   let undo: { note: Note; index: number } | null = null
+  let createdId: NoteId | null = null
 
   function pushToast(
     text: string,
@@ -486,6 +487,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
       composer.value = { ...current, bodyError: true }
       return null
     }
+    createdId = null
     composer.value = { ...current, saving: true }
     return toDraftBody(
       {
@@ -502,15 +504,26 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
     if (composer.value) composer.value = { ...composer.value, saving: false }
   }
 
+  /** The id the last completed create returned, so capture follow-ups bind to it rather than to whatever draft appeared first. */
+  function lastCreatedId(): NoteId | null {
+    return createdId
+  }
+
   function noteSaved(note: Note) {
     batch(() => {
       const index = draftOrder.value.indexOf(note.id)
-      if (index >= 0) {
+      // The service's live echo of a create can land before the create response does.
+      const creating = composer.value?.saving === true && !composer.value.editing
+      createdId = creating ? note.id : null
+      if (index >= 0 && !creating) {
         drafts.value = drafts.value.map((draft) => (draft.id === note.id ? note : draft))
         pushToast(`Note ${index + 1} updated`, { tone: "ok" })
       } else {
-        drafts.value = [...drafts.value, note]
-        draftOrder.value = [...draftOrder.value, note.id]
+        drafts.value =
+          index >= 0
+            ? drafts.value.map((draft) => (draft.id === note.id ? note : draft))
+            : [...drafts.value, note]
+        if (index < 0) draftOrder.value = [...draftOrder.value, note.id]
         lastSentNoteIds.value = []
         deliveredUntil.value = null
         if (drafts.value.length === 1 || coachStep.value === 0) nextCoach(1)
@@ -524,10 +537,16 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
       drafts.value = drafts.value.map((draft) => (draft.id === note.id ? note : draft))
   }
 
-  function noteDeleted(id: NoteId) {
-    const index = draftOrder.value.indexOf(id)
+  /** Captured before a delete request, because the service's removal echo can empty the draft list before the response lands. */
+  function holdForDelete(id: NoteId): { note: Note; index: number } | null {
     const note = drafts.value.find((draft) => draft.id === id)
-    if (index < 0 || !note) return
+    const index = draftOrder.value.indexOf(id)
+    return note && index >= 0 ? { note, index } : null
+  }
+
+  function noteDeleted(id: NoteId, held: { note: Note; index: number } | null = holdForDelete(id)) {
+    if (!held) return
+    const { note, index } = held
     batch(() => {
       drafts.value = drafts.value.filter((draft) => draft.id !== id)
       draftOrder.value = draftOrder.value.filter((noteId) => noteId !== id)
@@ -546,8 +565,11 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   function noteRestored(note: Note, index: number) {
     batch(() => {
-      drafts.value = [...drafts.value, note]
-      const order = [...draftOrder.value]
+      // The service's live echo of the re-create can land before the create response does.
+      drafts.value = drafts.value.some((draft) => draft.id === note.id)
+        ? drafts.value.map((draft) => (draft.id === note.id ? note : draft))
+        : [...drafts.value, note]
+      const order = draftOrder.value.filter((id) => id !== note.id)
       order.splice(Math.min(Math.max(index, 0), order.length), 0, note.id)
       draftOrder.value = order
     })
@@ -782,6 +804,20 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
           if (after === message.round) dropDrafts(after.notes.map((note) => note.id))
           return
         }
+        case "draft": {
+          const known = drafts.value.some((draft) => draft.id === message.note.id)
+          drafts.value = known
+            ? drafts.value.map((draft) => (draft.id === message.note.id ? message.note : draft))
+            : [...drafts.value, message.note]
+          if (!draftOrder.value.includes(message.note.id))
+            draftOrder.value = [...draftOrder.value, message.note.id]
+          return
+        }
+        case "draft-removed":
+          drafts.value = drafts.value.filter((draft) => draft.id !== message.noteId)
+          draftOrder.value = draftOrder.value.filter((id) => id !== message.noteId)
+          if (focus.value >= draftOrder.value.length) focus.value = draftOrder.value.length - 1
+          return
         case "agent-note": {
           const exists = agentNotes.value.some((note) => note.id === message.note.id)
           agentNotes.value = exists
@@ -966,8 +1002,10 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
     enrichmentDone,
     beginSave,
     saveFailed,
+    lastCreatedId,
     noteSaved,
     noteUpdated,
+    holdForDelete,
     noteDeleted,
     takeUndo,
     noteRestored,

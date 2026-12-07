@@ -4,7 +4,7 @@ import type { JSX } from "preact"
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks"
 import { captureRegion } from "../enrich/crop"
 import { SHOT_CHANGED, SHOT_UPLOAD_FAILED } from "../enrich/run"
-import { type MarkupTool, type Shape, toDraftBody } from "../model"
+import { type MarkupTool, type OverlayModel, type Shape, toDraftBody } from "../model"
 import { part } from "../parts"
 import { regionTarget } from "../pick/snapshot"
 import { useOverlay, useSheet } from "./context"
@@ -57,7 +57,6 @@ type Held = {
   background: string
   url: string | null
   flat: Promise<Blob | null> | null
-  before: ReadonlySet<NoteId> | null
   noteId: NoteId | null
   uploading: boolean
   outcome: Screenshot | "omitted" | null
@@ -627,6 +626,17 @@ function MarkupDialog({ view }: { view: Signal<View> }): JSX.Element | null {
   )
 }
 
+export function bindShotNote<T extends { noteId: NoteId | null }>(
+  model: OverlayModel,
+  current: T,
+  settle: (current: T) => void,
+  finish: (current: T) => void,
+) {
+  current.noteId = model.lastCreatedId()
+  if (current.noteId !== null) settle(current)
+  else finish(current)
+}
+
 export function Markup(): JSX.Element | null {
   useSheet(markupCss)
   const { model, connection, host, root, errors } = useOverlay()
@@ -665,7 +675,6 @@ export function Markup(): JSX.Element | null {
       background: pageBackground(),
       url: null,
       flat: null,
-      before: null,
       noteId: null,
       uploading: false,
       outcome: null,
@@ -727,7 +736,6 @@ export function Markup(): JSX.Element | null {
   }
 
   function prepare(current: Held, shapes: readonly Shape[]) {
-    current.before = new Set(model.draftOrder.peek())
     current.flat = current.result
       .then((crop) =>
         "omitted" in crop ? null : flatten(crop.png, current.region, current, shapes),
@@ -783,10 +791,8 @@ export function Markup(): JSX.Element | null {
     const current = held.current
     if (!current) return
     if (!composer) {
-      if (was?.shot && was.saving && current.before !== null) {
-        current.noteId = model.draftOrder.peek().find((id) => !current.before?.has(id)) ?? null
-        if (current.noteId !== null) settle(current)
-        else finish(current)
+      if (was?.shot && was.saving && current.flat !== null) {
+        bindShotNote(model, current, settle, finish)
       } else if (was?.shot) finish(current)
       return
     }

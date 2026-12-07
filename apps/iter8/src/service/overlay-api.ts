@@ -185,21 +185,29 @@ export function createOverlayApi(deps: OverlayApiDeps) {
       c.json({ machineId: deps.machineId, pageId: c.var.match.record.page.id }),
     )
     .get(R.listDrafts.path, (c) => c.json(deps.inbox.drafts(c.var.match.record.page.id)))
-    .post(R.createDraft.path, zValidator("json", R.createDraft.request), (c) =>
-      c.json(deps.inbox.createDraft(c.var.match.record.page.id, c.req.valid("json")), 201),
-    )
+    .post(R.createDraft.path, zValidator("json", R.createDraft.request), (c) => {
+      const pageId = c.var.match.record.page.id
+      const { idempotencyKey, ...body } = c.req.valid("json")
+      const { note, created } = deps.inbox.createDraft(pageId, body, { idempotencyKey })
+      if (!created) return c.json(note, 200)
+      deps.live.push(pageId, { type: "draft", note })
+      return c.json(note, 201)
+    })
     .put(R.putDraft.path, zValidator("json", R.putDraft.request), (c) => {
+      const pageId = c.var.match.record.page.id
       const noteId = NoteId.safeParse(c.req.param("noteId"))
-      const note = noteId.success
-        ? deps.inbox.putDraft(c.var.match.record.page.id, noteId.data, c.req.valid("json"))
-        : null
-      return note ? c.json(note) : c.body(null, 404)
+      if (!noteId.success) return c.body(null, 404)
+      const note = deps.inbox.putDraft(pageId, noteId.data, c.req.valid("json"))
+      if (!note) return c.body(null, 404)
+      deps.live.push(pageId, { type: "draft", note })
+      return c.json(note)
     })
     .delete(R.deleteDraft.path, (c) => {
+      const pageId = c.var.match.record.page.id
       const noteId = NoteId.safeParse(c.req.param("noteId"))
-      const deleted =
-        noteId.success && deps.inbox.deleteDraft(c.var.match.record.page.id, noteId.data)
-      return deleted ? c.json({ ok: true as const }) : c.body(null, 404)
+      if (!noteId.success || !deps.inbox.deleteDraft(pageId, noteId.data)) return c.body(null, 404)
+      deps.live.push(pageId, { type: "draft-removed", noteId: noteId.data })
+      return c.json({ ok: true as const })
     })
     .post(R.send.path, zValidator("json", R.send.request), (c) => {
       let result: SendResult

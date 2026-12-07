@@ -56,9 +56,10 @@ export function listenKeys(deps: {
   async function remove(index: number) {
     const id = model.draftOrder.value[index]
     if (id === undefined) return
+    const held = model.holdForDelete(id)
     try {
       await connection.deleteDraft(id)
-      model.noteDeleted(id)
+      model.noteDeleted(id, held)
     } catch {
       model.pushToast("Couldn't delete the note — try again", { tone: "failed" })
     }

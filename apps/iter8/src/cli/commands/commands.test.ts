@@ -873,13 +873,15 @@ describe("agent commands", () => {
   test("open lists localhost URLs and the full pool forward hint", async () => {
     const state = await setup()
     await state.run("open", [
-      "http://localhost:5173/view",
+      "http://localhost:5173/checkout?step=2#pay",
       "--upstream",
       "http://127.0.0.1:5174",
       "--upstream=http://[::1]:5175",
     ])
     expect(state.exits).toEqual([ExitCode.ok])
-    expect(state.stdout.join("")).toMatch(/http:\/\/[a-z][a-z0-9-]*\.localhost:3990\//)
+    expect(state.stdout.join("").split("\n")[0]).toBe(
+      "http://larkspur.localhost:3990/checkout?step=2#pay",
+    )
     expect(state.stdout.join("")).toContain(
       `Browser on another machine? Run there: iter8 connect ${hostname()} (or forward the pool yourself: ssh -N -o ExitOnForwardFailure=yes -L 3990:localhost:3990 -L 3991:localhost:3991 -L 3992:localhost:3992 -L 3993:localhost:3993 ${hostname()}).\n`,
     )
@@ -889,6 +891,35 @@ describe("agent commands", () => {
       cwd: state.deps.cwd,
       upstreams: ["http://127.0.0.1:5174/", "http://[::1]:5175/"],
     })
+  })
+
+  test("open --json keeps the server target's path, query and fragment", async () => {
+    const state = await setup()
+    await state.run("open", ["http://localhost:5173/checkout?step=2#pay", "--json"])
+    expect(state.exits).toEqual([ExitCode.ok])
+    const opened = OpenResult.parse(JSON.parse(state.stdout.join("")))
+    expect(opened.url).toBe("http://larkspur.localhost:3990/checkout?step=2#pay")
+  })
+
+  test("open exits 4 with the attach hint for a live owner's page, which attach can move", async () => {
+    const state = await setup()
+    await state.start("claude")
+    const other = await state.start("claude", 9002)
+    const page = await state.openPage()
+
+    await state.run("open", ["http://localhost:5173/checkout?step=2#pay", "--owner", other.owner])
+    expect(state.exits).toEqual([4])
+    expect(state.stdout).toEqual([])
+    expect(state.stderr).toHaveLength(1)
+    expect(state.stderr[0]).toContain(`iter8 attach ${page.id}`)
+    expect(state.stderr[0]).toBe(`${state.responses[0]?.body}\n`)
+    state.clear()
+
+    await state.run("attach", [page.id, "--owner", other.owner, "--json"])
+    expect(state.exits).toEqual([0])
+    const { pairing } = PairResult.parse(JSON.parse(state.stdout.join("")))
+    expect(pairing.owner).toBe(other.owner)
+    expect<number>(pairing.generation).toBe(2)
   })
 
   test("open an existing file or directory uses a real folder and preserves the file name", async () => {
@@ -917,6 +948,13 @@ describe("agent commands", () => {
     const state = await setup()
     await state.run("open", [target])
     expect(state.exits).toEqual([ExitCode.usage])
+    expect(state.connections).toEqual([])
+  })
+
+  test("open without a target exits with usage before connecting", async () => {
+    const state = await setup()
+    await state.run("open")
+    expect(state.exits).toEqual([64])
     expect(state.connections).toEqual([])
   })
 

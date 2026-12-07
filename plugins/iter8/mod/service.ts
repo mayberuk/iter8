@@ -14,6 +14,7 @@ export type ServiceHost = {
       init?: { env?: Record<string, string>; timeoutMs?: number },
     ): Promise<{ exitCode: number; stdout: string; stderr: string }>;
   };
+  debug: (message: string) => void;
 };
 
 export type ServiceSession = { owner: string; pid: number; socketPath: string };
@@ -148,7 +149,8 @@ function parseDelivery(value: unknown): AgentDelivery | null {
     if (!isString(roundId) || !ROUND_ID.test(roundId)) return null;
     if (!isString(pageId) || !PAGE_ID.test(pageId)) return null;
     if (typeof noteCount !== 'number' || !Number.isInteger(noteCount) || noteCount <= 0) return null;
-    return { kind: 'round', pointer: { roundId, pageId, noteCount }, text: value.text };
+    const label = isString(value.label) && value.label !== '' ? { label: value.label } : {};
+    return { kind: 'round', pointer: { roundId, pageId, noteCount }, text: value.text, ...label };
   }
   if (value.kind === 'page-message') {
     const { messageId, pageId } = value;
@@ -184,7 +186,7 @@ export async function wait(host: ServiceHost, session: ServiceSession): Promise<
     host,
     session,
     'GET',
-    ownerUrl('/agent/wait', session.owner, `&timeoutSeconds=${WAIT_SECONDS}`),
+    ownerUrl('/agent/wait', session.owner, `&timeoutSeconds=${WAIT_SECONDS}&delivery=confirm`),
   );
   if (response === null) return { kind: 'error', reason: 'wait request failed' };
   if (response.status === 404) return { kind: 'unknown-owner' };
@@ -208,6 +210,23 @@ export async function reportTurn(
 ): Promise<OwnerCallResult> {
   const response = await call(host, session, 'POST', 'http://iter8/agent/turn', { owner: session.owner, state });
   return response === null ? 'error' : ownerStatus(response.status);
+}
+
+export async function confirmDelivered(
+  host: ServiceHost,
+  session: ServiceSession,
+  roundIds: readonly string[],
+): Promise<void> {
+  if (roundIds.length === 0) return;
+  const response = await call(host, session, 'POST', 'http://iter8/agent/delivered', {
+    owner: session.owner,
+    rounds: roundIds,
+  });
+  if (response === null) {
+    host.debug('iter8 delivery confirmation request failed');
+  } else if (response.status !== 200) {
+    host.debug(`iter8 delivery confirmation answered ${response.status}`);
+  }
 }
 
 function parseNote(value: unknown): StateView['rounds'][number]['notes'][number] | null {

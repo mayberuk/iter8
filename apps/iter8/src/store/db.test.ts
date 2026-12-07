@@ -35,7 +35,8 @@ async function databasePath() {
 
 test("a fresh store applies every migration and creates exactly the contracted tables and columns", () => {
   const db = store()
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: LATEST_MIGRATION_VERSION })
+  expect(LATEST_MIGRATION_VERSION).toBe(3)
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 })
   const columns = {
     meta: ["key", "value"],
     owners: [
@@ -77,6 +78,7 @@ test("a fresh store applies every migration and creates exactly the contracted t
       "capture_json",
       "resolution_json",
       "created_at",
+      "idempotency_key",
     ],
     rounds: ["id", "page_id", "owner_id", "state_json", "created_at"],
     round_keys: ["idempotency_key", "round_id"],
@@ -236,6 +238,36 @@ test("the schema enforces foreign keys, target and note kinds, unique identities
   expect(() => db.exec("INSERT INTO prefs (id, prefs_json) VALUES (2, '{}')")).toThrow()
 })
 
+test("the store enforces unique non-null note keys per page, including on sent notes", () => {
+  const db = store()
+  expect(db.query("PRAGMA index_list('notes')").all()).toContainEqual(
+    expect.objectContaining({ unique: 1, partial: 1 }),
+  )
+  db.exec(`
+    INSERT INTO pages (id, token, project_root, target_kind, target, port, generation, created_at)
+    VALUES ('larkspur', 'token-one', '/project', 'server', 'http://localhost:3000', 3990, 0, 'created'),
+           ('meadow', 'token-two', '/project', 'server', 'http://localhost:3001', 3990, 0, 'created');
+  `)
+  const insert = db.query(
+    `INSERT INTO notes (id, page_id, kind, ordinal, author_json, intent, body, target_json,
+      anchor_status, resolution_json, created_at, idempotency_key)
+     VALUES (?, ?, ?, 1, '{}', 'fix', 'body', '{}', 'anchored', '{}', 'created', ?)`,
+  )
+  insert.run("N1", "larkspur", "sent", "same-key")
+  expect(() => insert.run("N2", "larkspur", "draft", "same-key")).toThrow(
+    "UNIQUE constraint failed",
+  )
+  insert.run("N2", "meadow", "draft", "same-key")
+  insert.run("N3", "larkspur", "draft", null)
+  insert.run("N4", "larkspur", "draft", null)
+  expect(db.query("SELECT id FROM notes ORDER BY id").all()).toEqual([
+    { id: "N1" },
+    { id: "N2" },
+    { id: "N3" },
+    { id: "N4" },
+  ])
+})
+
 test("opening a version-one store preserves every row and seeds each paired owner's highest page focus", async () => {
   const directory = await mkdtemp(join(tmpdir(), "iter8-migrate-"))
   const path = join(directory, "iter8.db")
@@ -267,14 +299,16 @@ test("opening a version-one store preserves every row and seeds each paired owne
       .all()
     const snapshots = tables.map(({ name }) => ({
       name,
-      rows: previous.query(`SELECT * FROM ${name}`).all(),
+      rows: previous.query<Record<string, unknown>, []>(`SELECT * FROM ${name}`).all(),
     }))
     previous.close()
     migrated = openStore(path)
-    expect(LATEST_MIGRATION_VERSION).toBe(2)
-    expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 2 })
-    for (const { name, rows } of snapshots)
-      expect(migrated.query(`SELECT * FROM ${name}`).all()).toEqual(rows)
+    expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 3 })
+    for (const { name, rows } of snapshots) {
+      const expected =
+        name === "notes" ? rows.map((row) => ({ ...row, idempotency_key: null })) : rows
+      expect(migrated.query(`SELECT * FROM ${name}`).all()).toEqual(expected)
+    }
     expect(
       migrated.query("SELECT owner_id, page_id, round_id FROM owner_focus ORDER BY owner_id").all(),
     ).toEqual([

@@ -1,7 +1,9 @@
 import type { Database } from "bun:sqlite"
 import {
   ClosedResolution,
+  type CreateDraftRequest,
   type DraftBody,
+  type DraftUpdate,
   Note,
   type NoteId,
   type OwnerId,
@@ -29,10 +31,14 @@ export type InboxDeps = {
   pairing: (pageId: PageId) => Pairing | null
 }
 
+type CreateDraftOptions = Pick<CreateDraftRequest, "idempotencyKey">
+type DraftCreation = { note: Note; created: boolean }
+
 export type Inbox = {
   drafts(pageId: PageId): Note[]
   createDraft(pageId: PageId, body: DraftBody): Note
-  putDraft(pageId: PageId, noteId: NoteId, body: DraftBody): Note | null
+  createDraft(pageId: PageId, body: DraftBody, options: CreateDraftOptions): DraftCreation
+  putDraft(pageId: PageId, noteId: NoteId, body: DraftUpdate): Note | null
   deleteDraft(pageId: PageId, noteId: NoteId): boolean
   /** Throws an error whose `cause` is `"not-found"` when a note id is not a draft of the page. */
   send(pageId: PageId, request: SendRequest): SendResult
@@ -98,6 +104,9 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
   const draftRow = db.query<NoteRow, [string, string]>(
     `SELECT ${NOTE_COLUMNS} FROM notes WHERE id = ? AND page_id = ? AND kind = 'draft'`,
   )
+  const noteByKey = db.query<NoteRow, [string, string]>(
+    `SELECT ${NOTE_COLUMNS} FROM notes WHERE page_id = ? AND idempotency_key = ?`,
+  )
   const roundNoteRows = db.query<NoteRow, [string]>(
     `SELECT ${NOTE_COLUMNS} FROM notes WHERE round_id = ? ORDER BY ordinal`,
   )
@@ -148,13 +157,10 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
   const stageIn = (...stages: RoundStage[]) =>
     `json_extract(state_json, '$.stage') IN (${stages.map((stage) => `'${stage}'`).join(", ")})`
 
-  return {
-    conversation,
-    drafts(pageId) {
-      return draftRows.all(pageId).map(noteFromRow)
-    },
-
-    createDraft: db.transaction((pageId: PageId, body: DraftBody): Note => {
+  const createOrReplayDraft = db.transaction(
+    (pageId: PageId, body: DraftBody, { idempotencyKey }: CreateDraftOptions): DraftCreation => {
+      const existing = idempotencyKey === undefined ? null : noteByKey.get(pageId, idempotencyKey)
+      if (existing) return { note: noteFromRow(existing), created: false }
       const note = Note.parse({
         ...body,
         id: `N${nextSequence(db, "note_seq")}`,
@@ -165,10 +171,10 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
       })
       db.query(
         `INSERT INTO notes (id, page_id, round_id, kind, ordinal, author_json, intent, body,
-           target_json, anchor_status, capture_json, resolution_json, created_at)
+           target_json, anchor_status, capture_json, resolution_json, created_at, idempotency_key)
          VALUES (?1, ?2, NULL, 'draft',
            (SELECT COALESCE(MAX(ordinal), 0) + 1 FROM notes WHERE page_id = ?2 AND kind = 'draft'),
-           ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`,
+           ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)`,
       ).run(
         note.id,
         pageId,
@@ -180,11 +186,37 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
         captureJson(note),
         JSON.stringify(note.resolution),
         note.createdAt,
+        idempotencyKey ?? null,
       )
-      return note
-    }),
+      return { note, created: true }
+    },
+  )
 
-    putDraft: db.transaction((pageId: PageId, noteId: NoteId, body: DraftBody): Note | null => {
+  function createDraft(pageId: PageId, body: DraftBody): Note
+  function createDraft(pageId: PageId, body: DraftBody, options: CreateDraftOptions): DraftCreation
+  function createDraft(pageId: PageId, body: DraftBody, options?: CreateDraftOptions) {
+    // Reserve the write before reading the key so concurrent connections see the winner's note.
+    const result = createOrReplayDraft.immediate(pageId, body, options ?? {})
+    return options ? result : result.note
+  }
+
+  return {
+    conversation,
+    drafts(pageId) {
+      return draftRows.all(pageId).map(noteFromRow)
+    },
+    createDraft,
+
+    putDraft: db.transaction((pageId: PageId, noteId: NoteId, body: DraftUpdate): Note | null => {
+      if (body.anchorOnly === true) {
+        const row = db
+          .query<NoteRow, [string, string, string]>(
+            `UPDATE notes SET anchor_status = ? WHERE id = ? AND page_id = ? AND kind = 'draft'
+             RETURNING ${NOTE_COLUMNS}`,
+          )
+          .get(body.anchorStatus, noteId, pageId)
+        return row ? noteFromRow(row) : null
+      }
       const existing = draftRow.get(noteId, pageId)
       if (!existing) return null
       const { id, pageId: page, author, resolution, createdAt } = noteFromRow(existing)
