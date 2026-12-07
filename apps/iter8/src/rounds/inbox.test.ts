@@ -282,6 +282,71 @@ describe("drafts", () => {
     expect(note.capture?.theme).toBe("dark")
   })
 
+  test("a draft key survives database reopen and replay reads the current note without consuming an id", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "iter8-"))
+    directories.push(directory)
+    const path = join(directory, "iter8.db")
+    const { db, inbox } = setup(path)
+    const noteId = NoteId.parse("N1")
+    const key = { idempotencyKey: IdempotencyKey.parse("same-key") }
+    const created = inbox.createDraft(larkspur, draftBody("first"), key)
+    expect(created).toMatchObject({ created: true, note: { id: noteId, body: "first" } })
+    inbox.putDraft(larkspur, noteId, { ...draftBody("edited"), intent: "question" })
+    db.close()
+
+    const reopened = openStore(path)
+    databases.push(reopened)
+    const read = createInbox(reopened, {
+      now: () => new Date(start + 60_000),
+      pairing: () => null,
+      ownerState: () => ({ status: "live" }),
+    })
+    const expected = {
+      ...draftBody("edited"),
+      id: noteId,
+      pageId: larkspur,
+      author: { kind: "user" },
+      intent: "question",
+      resolution: { status: "open" },
+      createdAt: "2026-10-09T18:00:00.000Z",
+    } as const
+    expect(read.createDraft(larkspur, draftBody("stale"), key)).toEqual({
+      note: expected,
+      created: false,
+    })
+    expect(read.drafts(larkspur)).toEqual([expected])
+    expect<unknown>(read.createDraft(larkspur, draftBody("next")).id).toBe("N2")
+  })
+
+  test("a failed draft insert leaves its key and sequence available", () => {
+    const { inbox } = setup()
+    const key = { idempotencyKey: IdempotencyKey.parse("same-key") }
+    expect(() => inbox.createDraft(PageId.parse("missing"), draftBody("failed"), key)).toThrow()
+    expect(inbox.createDraft(larkspur, draftBody("first"), key)).toMatchObject({
+      created: true,
+      note: { id: "N1", pageId: larkspur, body: "first" },
+    })
+  })
+
+  test("property: keyed creates on one page leave exactly one draft per distinct key", () => {
+    fc.assert(
+      fc.property(fc.array(fc.integer({ min: 0, max: 8 }), { maxLength: 40 }), (keys) => {
+        const { db, inbox } = setup()
+        try {
+          const expectedBodies = [...new Set(keys)].map((key) => `Draft for key ${key}`)
+          for (const key of keys) {
+            inbox.createDraft(larkspur, draftBody(`Draft for key ${key}`), {
+              idempotencyKey: IdempotencyKey.parse(`draft-key-${key}`),
+            })
+          }
+          expect(inbox.drafts(larkspur).map((note) => note.body)).toEqual(expectedBodies)
+        } finally {
+          db.close()
+        }
+      }),
+    )
+  })
+
   test("putting a draft replaces its body and keeps its id, author, resolution and creation time", () => {
     const { inbox } = setup()
     const draft = inbox.createDraft(larkspur, draftBody("before"))
@@ -313,6 +378,39 @@ describe("drafts", () => {
     expect(inbox.putDraft(larkspur, draft.id, draftBody("edited"))).toBeNull()
     expect(inbox.deleteDraft(larkspur, draft.id)).toBe(false)
     expect(inbox.round(round.id)?.notes.map((note) => note.body)).toEqual(["sent"])
+  })
+
+  test("anchor-only updates write just anchor_status and only on the page's drafts", () => {
+    const { db, inbox } = setup()
+    const noteId = NoteId.parse("N1")
+    const original = draftBody("mine")
+    inbox.createDraft(larkspur, original)
+    db.exec(`
+      CREATE TRIGGER reject_content_write BEFORE UPDATE OF intent, body, target_json, capture_json ON notes
+      BEGIN SELECT RAISE(ABORT, 'Anchor updates must leave draft content alone'); END;
+    `)
+    const update = { ...draftBody("stale"), anchorOnly: true, anchorStatus: "unanchored" } as const
+    const stored = () =>
+      db.query<Record<string, unknown>, [string]>("SELECT * FROM notes WHERE id = ?").get(noteId)
+    const before = stored()
+    expect(inbox.putDraft(meadow, noteId, update)).toBeNull()
+    expect(inbox.putDraft(larkspur, NoteId.parse("N99"), update)).toBeNull()
+    expect(stored()).toEqual(before)
+
+    const expected = {
+      ...original,
+      id: noteId,
+      pageId: larkspur,
+      author: { kind: "user" },
+      anchorStatus: "unanchored",
+      resolution: { status: "open" },
+      createdAt: "2026-10-09T18:00:00.000Z",
+    } as const
+    expect(inbox.putDraft(larkspur, noteId, update)).toEqual(expected)
+    expect(stored()).toEqual({ ...before, anchor_status: "unanchored" })
+    const round = accepted(inbox.send(larkspur, sendRequest([noteId])))
+    expect(inbox.putDraft(larkspur, noteId, { ...update, anchorStatus: "moved" })).toBeNull()
+    expect(inbox.round(round.id)?.notes).toEqual([expected])
   })
 })
 

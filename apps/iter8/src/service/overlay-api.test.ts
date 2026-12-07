@@ -10,6 +10,7 @@ import {
   DraftBody,
   HelloResult,
   LANDING_PATH,
+  LIVE_PATH,
   LiveSessionList,
   liveSubprotocols,
   MachineId,
@@ -46,6 +47,7 @@ import { createOwners } from "../pairing/owners"
 import { createInbox } from "../rounds/inbox"
 import { openStore } from "../store/db"
 import type { SymbolicateScope } from "../symbolicate/symbolicate"
+import { createControlApi } from "./control-api"
 import { createLiveHub } from "./live"
 import {
   authorizeLive,
@@ -56,6 +58,7 @@ import {
   pageChat,
   pagePairing,
 } from "./overlay-api"
+import { startServer } from "./server"
 import { createWaiters } from "./waiters"
 
 const databases: Database[] = []
@@ -266,6 +269,7 @@ async function setup(now = () => new Date(Date.UTC(2026, 9, 9, 18, 0, 0))) {
     starts,
     larkspur,
     yarrow,
+    scratch,
     folder,
     ownerA: ownerA.owner,
     ownerB: ownerB.owner,
@@ -824,6 +828,310 @@ test("drafts are created, listed, replaced and deleted per page, and unknown ids
   const deleted = await t.call(R.deleteDraft, { params: { noteId: created.id } })
   expect(R.deleteDraft.response.parse(await deleted.json())).toEqual({ ok: true })
   expect((await t.call(R.deleteDraft, { params: { noteId: created.id } })).status).toBe(404)
+})
+
+function expectedDraft(t: Setup, body: DraftBody, id = "N1") {
+  return {
+    ...body,
+    id,
+    pageId: t.larkspur.page.id,
+    author: { kind: "user" },
+    createdAt: "2026-10-09T18:00:00.000Z",
+    resolution: { status: "open" },
+  }
+}
+
+test("overlapping POSTs with one draft key return 201 and 200 and allocate only one id", async () => {
+  const t = await setup()
+  const socket = t.socket(t.larkspur)
+  const body = { ...draftBody("once"), idempotencyKey: "key-once" }
+  const responses = await Promise.all([
+    t.call(R.createDraft, { body }),
+    t.call(R.createDraft, { body }),
+  ])
+  expect(responses.map((response) => response.status).sort()).toEqual([200, 201])
+  const expected = expectedDraft(t, draftBody("once"))
+  for (const response of responses) expect(await response.json()).toEqual(expected)
+  expect(await (await t.call(R.listDrafts)).json()).toEqual([expected])
+  expect<unknown>(socket.sent).toEqual([{ type: "draft", note: expected }])
+  expect<unknown>((await createDraft(t, "next")).id).toBe("N2")
+})
+
+test("an omitted body key creates a new draft every time, even with a repeated key header", async () => {
+  const t = await setup()
+  const socket = t.socket(t.larkspur)
+  const request = { body: draftBody(""), headers: { "idempotency-key": "same-key" } }
+  const expected = ["N1", "N2"].map((id) => expectedDraft(t, request.body, id))
+  for (const note of expected) {
+    const response = await t.call(R.createDraft, request)
+    expect(response.status).toBe(201)
+    expect(await response.json()).toEqual(note)
+  }
+  expect(await (await t.call(R.listDrafts)).json()).toEqual(expected)
+  expect<unknown>(socket.sent).toEqual(expected.map((note) => ({ type: "draft", note })))
+})
+
+test("the same key creates one draft on each page and deletion frees only that page's key", async () => {
+  const t = await setup()
+  const body = { ...draftBody("first"), idempotencyKey: "same-key" }
+  for (const [page, id] of [
+    [t.larkspur, "N1"],
+    [t.yarrow, "N2"],
+  ] as const) {
+    const response = await t.call(R.createDraft, { body, page })
+    expect(response.status).toBe(201)
+    expect(await response.json()).toMatchObject({ id, pageId: page.page.id })
+    expect(await (await t.call(R.listDrafts, { page })).json()).toMatchObject([{ id }])
+  }
+  expect((await t.call(R.deleteDraft, { params: { noteId: "N1" } })).status).toBe(200)
+  const fresh = await t.call(R.createDraft, { body: { ...body, body: "new" } })
+  expect(fresh.status).toBe(201)
+  expect(await fresh.json()).toMatchObject({ id: "N3", body: "new" })
+  const other = await t.call(R.createDraft, { body, page: t.yarrow })
+  expect(other.status).toBe(200)
+  expect(await other.json()).toMatchObject({ id: "N2", body: "first" })
+  expect(await (await t.call(R.listDrafts)).json()).toMatchObject([{ id: "N3" }])
+})
+
+test.each([8, 100])("a draft key of %d characters is accepted and replayed", async (length) => {
+  const t = await setup()
+  const body = { ...draftBody("valid"), idempotencyKey: "a".repeat(length) }
+  const created = await t.call(R.createDraft, { body })
+  expect(created.status).toBe(201)
+  expect(await created.json()).toMatchObject({ id: "N1", body: "valid" })
+  const replay = await t.call(R.createDraft, { body: { ...body, body: "stale" } })
+  expect(replay.status).toBe(200)
+  expect(await replay.json()).toMatchObject({ id: "N1", body: "valid" })
+})
+
+test.each(["", "a".repeat(7), "a".repeat(101), null, -1, 0, {}])(
+  "an invalid draft key %j answers 400 without writing or broadcasting",
+  async (idempotencyKey) => {
+    const t = await setup()
+    const live = t.socket(t.larkspur)
+    const before = t.snapshot()
+    const response = await t.call(R.createDraft, {
+      body: { ...draftBody("bad key"), idempotencyKey },
+    })
+    expect(response.status).toBe(400)
+    expect(t.snapshot()).toEqual(before)
+    expect(live.sent).toEqual([])
+  },
+)
+
+test("a draft key still returns the current note after send and resolution", async () => {
+  const t = await setup()
+  t.owners.pairPage(t.larkspur.page.id, t.ownerA)
+  const original = draftBody("reviewed")
+  const body = { ...original, idempotencyKey: "kept-key" }
+  const created = await t.call(R.createDraft, { body })
+  expect(created.status).toBe(201)
+  const note = expectedDraft(t, original)
+  expect(await created.json()).toEqual(note)
+  const live = t.socket(t.larkspur)
+  const sent = await t.call(R.send, { body: sendBody([note.id], 1) })
+  const result = SendResult.parse(await sent.json())
+  if (result.outcome !== "accepted") throw new Error(`Send refused: ${result.reason}`)
+  expect(live.sent).toEqual([{ type: "round", round: result.round }])
+  t.deps.inbox.resolveNote(Note.shape.id.parse(note.id), null)
+  const replay = await t.call(R.createDraft, { body: { ...body, body: "stale" } })
+  expect(replay.status).toBe(200)
+  expect(await replay.json()).toEqual({
+    ...note,
+    resolution: { status: "done", at: "2026-10-09T18:00:00.000Z" },
+  })
+  expect(await (await t.call(R.listDrafts)).json()).toEqual([])
+  expect(live.sent).toEqual([{ type: "round", round: result.round }])
+})
+
+test("anchor-only PUT preserves current content and full PUT replaces it and clears omitted capture", async () => {
+  const t = await setup()
+  const capture = {
+    completeness: "partial",
+    omittedParts: ["screenshot"],
+    url: `${t.larkspur.page.origin}/new`,
+    viewport: { width: 1280, height: 800, devicePixelRatio: 1 },
+    theme: "dark",
+  } satisfies NonNullable<DraftBody["capture"]>
+  const original = { ...draftBody("current"), capture }
+  const body = { ...original, idempotencyKey: "kept-key" }
+  const created = await t.call(R.createDraft, { body })
+  expect(created.status).toBe(201)
+  const note = expectedDraft(t, original)
+  expect(await created.json()).toEqual(note)
+  const params = { noteId: note.id }
+  const target: DraftBody["target"] = {
+    kind: "region",
+    box: { x: 20, y: 30, width: 40, height: 50 },
+    viewport: { width: 640, height: 480, devicePixelRatio: 1 },
+  }
+  const stale = { intent: "question", body: "stale", target } as const
+  for (const provided of [
+    { anchorStatus: "moved" },
+    { anchorStatus: "moved", capture: { ...capture, url: `${t.larkspur.page.origin}/old` } },
+    { anchorStatus: "unanchored", body: "" },
+    { anchorStatus: "anchored" },
+  ]) {
+    const response = await t.call(R.putDraft, {
+      params,
+      body: { ...stale, ...provided, anchorOnly: true },
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({ ...note, anchorStatus: provided.anchorStatus })
+  }
+  const replacement: DraftBody = { ...stale, body: "edited", anchorStatus: "unanchored" }
+  const response = await t.call(R.putDraft, { params, body: replacement })
+  expect(response.status).toBe(200)
+  const expected = expectedDraft(t, replacement)
+  expect(await response.json()).toEqual(expected)
+  expect(await (await t.call(R.listDrafts)).json()).toEqual([expected])
+  const replay = await t.call(R.createDraft, { body })
+  expect(replay.status).toBe(200)
+  expect(await replay.json()).toEqual(expected)
+})
+
+test.each([false, null, 0, 1, "true"])(
+  "anchorOnly %j answers 400 without writing or broadcasting",
+  async (anchorOnly) => {
+    const t = await setup()
+    const draft = await createDraft(t, "original")
+    const live = t.socket(t.larkspur)
+    const before = t.snapshot()
+    const response = await t.call(R.putDraft, {
+      params: { noteId: draft.id },
+      body: { ...draftBody("stale"), anchorOnly },
+    })
+    expect(response.status).toBe(400)
+    expect(t.snapshot()).toEqual(before)
+    expect(live.sent).toEqual([])
+  },
+)
+
+test("invalid draft bodies, unknown anchor updates and failed deletions emit no draft events", async () => {
+  const t = await setup()
+  const draft = await createDraft(t, "original")
+  const first = t.socket(t.larkspur)
+  const other = t.socket(t.yarrow)
+  const before = t.snapshot()
+  for (const route of [R.createDraft, R.putDraft]) {
+    const params = { noteId: draft.id }
+    for (const body of [
+      undefined,
+      {},
+      { anchorOnly: true },
+      { ...draftBody("invalid"), anchorStatus: "lost" },
+    ]) {
+      expect((await t.call(route, { params, body })).status).toBe(400)
+    }
+    const raw = new TextEncoder().encode("{")
+    expect((await t.call(route, { params, raw, headers: jsonHeader })).status).toBe(400)
+  }
+  for (const [page, noteId] of [
+    [t.larkspur, "N999"],
+    [t.larkspur, "N0"],
+    [t.yarrow, draft.id],
+  ] as const) {
+    const params = { noteId }
+    expect(
+      (
+        await t.call(R.putDraft, {
+          page,
+          params,
+          body: { ...draftBody("stale"), anchorOnly: true },
+        })
+      ).status,
+    ).toBe(404)
+    expect((await t.call(R.deleteDraft, { page, params })).status).toBe(404)
+  }
+  expect(t.snapshot()).toEqual(before)
+  expect(first.sent).toEqual([])
+  expect(other.sent).toEqual([])
+})
+
+test("live sockets receive committed draft events in order, scoped to the page, over iter8.v2", async () => {
+  const t = await setup()
+  const running = await startServer({
+    overlayApp: t.app,
+    controlApp: createControlApi({
+      ...t.deps,
+      status: () => {
+        throw new Error("This test does not use the control socket")
+      },
+      drain: () => {},
+      onPageOpened: () => {},
+      poolPorts: () => [],
+    }),
+    overlay: t.deps,
+    poolPorts: [0, 0],
+    controlSocket: join(t.scratch, "control.sock"),
+    fetch,
+  })
+  const clients: WebSocket[] = []
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    t.pages.reassignPorts(running.ports)
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("Timed out waiting for live socket frames")), 3_000)
+    })
+    async function connect(page: PageRecord) {
+      const record = t.pages.get(page.page.id)
+      if (!record) throw new Error(`Missing page ${page.page.id}`)
+      const origin = new URL(record.page.origin)
+      const socket = new WebSocket(`ws://127.0.0.1:${origin.port}${LIVE_PATH}`, {
+        protocols: ["iter8.v2", `iter8-token.${record.token}`],
+        headers: { host: origin.host, origin: origin.origin },
+      } as unknown as string[])
+      clients.push(socket)
+      const messages: unknown[] = []
+      const drained = new Promise<void>((resolve) => {
+        socket.onmessage = (event) => {
+          const message = JSON.parse(String(event.data))
+          messages.push(message)
+          if (message.type === "draining") resolve()
+        }
+      })
+      const opened = new Promise<void>((resolve, reject) => {
+        socket.onopen = () => resolve()
+        socket.onerror = () => reject(new Error(`Cannot connect to ${origin.host}`))
+      })
+      await Promise.race([opened, deadline])
+      expect(socket.protocol).toBe("iter8.v2")
+      return { messages, drained }
+    }
+
+    expect(PROTOCOL_VERSION).toBe(2)
+    const writer = await connect(t.larkspur)
+    const peer = await connect(t.larkspur)
+    const other = await connect(t.yarrow)
+    const body = { ...draftBody("first"), idempotencyKey: "same-key" }
+    expect((await t.call(R.createDraft, { body })).status).toBe(201)
+    const params = { noteId: "N1" }
+    expect((await t.call(R.putDraft, { params, body: draftBody("edited") })).status).toBe(200)
+    const anchor = { ...draftBody("stale"), anchorStatus: "moved", anchorOnly: true }
+    expect((await t.call(R.putDraft, { params, body: anchor })).status).toBe(200)
+    expect((await t.call(R.createDraft, { body })).status).toBe(200)
+    expect((await t.call(R.deleteDraft, { params })).status).toBe(200)
+    expect((await t.call(R.deleteDraft, { params })).status).toBe(404)
+
+    // A frame sent after the mutations makes extra frames observable without a timed wait.
+    t.deps.live.broadcast({ type: "draining" })
+    await Promise.race([Promise.all([writer.drained, peer.drained, other.drained]), deadline])
+    const note = expectedDraft(t, draftBody("first"))
+    const expected = [
+      { type: "draft", note },
+      { type: "draft", note: { ...note, body: "edited" } },
+      { type: "draft", note: { ...note, body: "edited", anchorStatus: "moved" } },
+      { type: "draft-removed", noteId: "N1" },
+      { type: "draining" },
+    ]
+    expect(writer.messages).toEqual(expected)
+    expect(peer.messages).toEqual(expected)
+    expect(other.messages).toEqual([{ type: "draining" }])
+  } finally {
+    clearTimeout(timer)
+    for (const client of clients) client.close()
+    await running.stop()
+  }
 })
 
 test("a PNG upload is stored for its page; a non-PNG body answers 415 and stores nothing", async () => {

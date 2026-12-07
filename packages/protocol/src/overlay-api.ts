@@ -89,6 +89,12 @@ export const DraftBody = Note.omit({
 })
 export type DraftBody = z.infer<typeof DraftBody>
 
+export const CreateDraftRequest = DraftBody.extend({ idempotencyKey: IdempotencyKey.optional() })
+export type CreateDraftRequest = z.infer<typeof CreateDraftRequest>
+
+export const DraftUpdate = DraftBody.extend({ anchorOnly: z.literal(true).optional() })
+export type DraftUpdate = z.infer<typeof DraftUpdate>
+
 export const Ok = z.object({ ok: z.literal(true) })
 export type Ok = z.infer<typeof Ok>
 
@@ -159,13 +165,13 @@ export const OVERLAY_ROUTES = {
   createDraft: {
     method: "POST",
     path: `${OVERLAY_PREFIX}/drafts`,
-    request: DraftBody,
+    request: CreateDraftRequest,
     response: Note,
   },
   putDraft: {
     method: "PUT",
     path: `${OVERLAY_PREFIX}/drafts/:noteId`,
-    request: DraftBody,
+    request: DraftUpdate,
     response: Note,
   },
   deleteDraft: {

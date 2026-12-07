@@ -12,6 +12,8 @@ export const ServerMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("round"), round: Round }),
   z.object({ type: z.literal("message"), message: ConversationMessage }),
   z.object({ type: z.literal("chat"), chat: ChatSetting }),
+  z.object({ type: z.literal("draft"), note: Note }),
+  z.object({ type: z.literal("draft-removed"), noteId: NoteId }),
   /** An agent's note, added or updated. */
   z.object({ type: z.literal("agent-note"), note: Note }),
   z.object({ type: z.literal("agent-note-removed"), noteId: NoteId }),
