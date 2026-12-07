@@ -57,7 +57,6 @@ type Held = {
   background: string
   url: string | null
   flat: Promise<Blob | null> | null
-  before: ReadonlySet<NoteId> | null
   noteId: NoteId | null
   uploading: boolean
   outcome: Screenshot | "omitted" | null
@@ -665,7 +664,6 @@ export function Markup(): JSX.Element | null {
       background: pageBackground(),
       url: null,
       flat: null,
-      before: null,
       noteId: null,
       uploading: false,
       outcome: null,
@@ -727,7 +725,6 @@ export function Markup(): JSX.Element | null {
   }
 
   function prepare(current: Held, shapes: readonly Shape[]) {
-    current.before = new Set(model.draftOrder.peek())
     current.flat = current.result
       .then((crop) =>
         "omitted" in crop ? null : flatten(crop.png, current.region, current, shapes),
@@ -783,8 +780,8 @@ export function Markup(): JSX.Element | null {
     const current = held.current
     if (!current) return
     if (!composer) {
-      if (was?.shot && was.saving && current.before !== null) {
-        current.noteId = model.draftOrder.peek().find((id) => !current.before?.has(id)) ?? null
+      if (was?.shot && was.saving && current.flat !== null) {
+        current.noteId = model.lastCreatedId()
         if (current.noteId !== null) settle(current)
         else finish(current)
       } else if (was?.shot) finish(current)

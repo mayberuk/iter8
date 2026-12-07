@@ -38,6 +38,8 @@ import sendJson from "../../../packages/protocol/fixtures/SendResult.json"
 import sendRefusedJson from "../../../packages/protocol/fixtures/SendResult.refused.json"
 import agentNoteMessageJson from "../../../packages/protocol/fixtures/ServerMessage.agent-note.json"
 import agentNoteRemovedJson from "../../../packages/protocol/fixtures/ServerMessage.agent-note-removed.json"
+import draftMessageJson from "../../../packages/protocol/fixtures/ServerMessage.draft.json"
+import draftRemovedJson from "../../../packages/protocol/fixtures/ServerMessage.draft-removed.json"
 import drainingJson from "../../../packages/protocol/fixtures/ServerMessage.draining.json"
 import reloadJson from "../../../packages/protocol/fixtures/ServerMessage.reload.json"
 import roundMessageJson from "../../../packages/protocol/fixtures/ServerMessage.round.json"
@@ -767,6 +769,118 @@ describe("server messages", () => {
     expect(m.agentNotes.value.map((n) => n.body)).toEqual(["Replaced."])
     m.applyServerMessage(ServerMessage.parse(agentNoteRemovedJson))
     expect(m.agentNotes.value).toEqual([])
+  })
+
+  describe("draft events", () => {
+    const N14 = NoteId.parse("N14")
+    const event = (n: Note) => ({ type: "draft", note: n }) as const
+
+    test("a draft event for a known note shows the event's note in place of the cached copy", () => {
+      const m = model()
+      m.noteSaved(draft(41))
+      m.applyServerMessage(event({ ...draft(14), body: "Edited elsewhere." }))
+      expect(m.drafts.value.map((n) => [n.id, n.body])).toEqual([
+        [N14, "Edited elsewhere."],
+        ["N41", draft(41).body],
+      ])
+      expect(m.draftOrder.value).toEqual([N14, NoteId.parse("N41")])
+    })
+
+    test("a draft event for an unknown note adds it at the end, once, with no side effects", () => {
+      const m = model()
+      m.coachStep.value = -1
+      m.focus.value = 0
+      const before = {
+        coach: m.coachStep.value,
+        sent: m.lastSentNoteIds.value,
+        delivered: m.deliveredUntil.value,
+      }
+      const added = draft(50, { body: "From RuCode." })
+      m.applyServerMessage(event(added))
+      m.applyServerMessage(event(added))
+      expect(m.draftOrder.value).toEqual([N14, NoteId.parse("N50")])
+      expect(m.drafts.value.filter((n) => n.id === added.id)).toEqual([added])
+      expect(m.toasts.value).toEqual([])
+      expect(m.focus.value).toBe(0)
+      expect({
+        coach: m.coachStep.value,
+        sent: m.lastSentNoteIds.value,
+        delivered: m.deliveredUntil.value,
+      }).toEqual(before)
+    })
+
+    test("the draft fixture replaces the hello's draft of the same id", () => {
+      const m = model()
+      const message = ServerMessage.parse(draftMessageJson)
+      if (message.type !== "draft") throw new Error("expected a draft fixture")
+      m.applyServerMessage({ ...message, note: { ...message.note, body: "Replaced." } })
+      expect(m.drafts.value.map((n) => n.body)).toEqual(["Replaced."])
+      expect(m.draftOrder.value).toEqual([N14])
+    })
+
+    test("draft-removed drops the note without an undo toast or an undo to take", () => {
+      const m = model()
+      m.noteSaved(draft(41))
+      m.focus.value = 1
+      m.applyServerMessage({ type: "draft-removed", noteId: NoteId.parse("N41") })
+      expect(m.draftOrder.value).toEqual([N14])
+      expect(m.drafts.value.map((n) => n.id)).toEqual([N14])
+      expect(m.toasts.value).toEqual([])
+      expect(m.takeUndo()).toBeNull()
+      expect(m.focus.value).toBe(0)
+      m.applyServerMessage(ServerMessage.parse(draftRemovedJson))
+      expect(m.draftOrder.value).toEqual([])
+      expect(m.toasts.value).toEqual([])
+      expect(m.takeUndo()).toBeNull()
+    })
+
+    test("draft-removed for a note it does not hold changes nothing", () => {
+      const m = model()
+      m.applyServerMessage({ type: "draft-removed", noteId: NoteId.parse("N77") })
+      expect(m.draftOrder.value).toEqual([N14])
+      expect(m.toasts.value).toEqual([])
+    })
+  })
+
+  describe("a note created while another client's draft arrives", () => {
+    function composing() {
+      const m = model()
+      m.openComposer({ target: elementTarget })
+      m.setBody("Mine.")
+      m.beginSave()
+      return m
+    }
+
+    test("the created id is the one the create returned, not the first new draft", () => {
+      const m = composing()
+      m.applyServerMessage({ type: "draft", note: draft(50) })
+      m.noteSaved(draft(51))
+      expect(m.draftOrder.value).toEqual(["N14", "N50", "N51"].map((id) => NoteId.parse(id)))
+      expect(m.lastCreatedId()).toBe(NoteId.parse("N51"))
+    })
+
+    test("the service echo of the create landing first does not turn the create into an update", () => {
+      const m = composing()
+      m.applyServerMessage({ type: "draft", note: draft(51) })
+      m.noteSaved(draft(51))
+      expect(m.draftOrder.value).toEqual([NoteId.parse("N14"), NoteId.parse("N51")])
+      expect(m.drafts.value.filter((n) => n.id === "N51")).toHaveLength(1)
+      expect(m.toasts.value).toEqual([])
+      expect(m.lastCreatedId()).toBe(NoteId.parse("N51"))
+      expect(m.composer.value).toBeNull()
+    })
+
+    test("saving an edit, or starting a new save, forgets the previous created id", () => {
+      const m = composing()
+      m.noteSaved(draft(51))
+      expect(m.lastCreatedId()).toBe(NoteId.parse("N51"))
+      m.openComposer({ editing: NoteId.parse("N51") })
+      m.beginSave()
+      expect(m.lastCreatedId()).toBeNull()
+      m.noteSaved(draft(51, { body: "Edited." }))
+      expect(m.lastCreatedId()).toBeNull()
+      expect(m.toasts.value.at(-1)?.text).toBe("Note 2 updated")
+    })
   })
 
   test("a reload waits while the composer has text and fires once it closes", () => {

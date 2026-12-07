@@ -2,6 +2,7 @@ import type { Box, ElementAnchor, Intent, Note, NoteId, RoundId } from "@iter8/p
 import { effect } from "@preact/signals"
 import type { JSX } from "preact"
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks"
+import type { Connection } from "../connection"
 import { type AnchorResolution, isBeingWorked, type OverlayModel, toDraftBody } from "../model"
 import { parentAcrossShadow, resolveAnchor } from "../pick/anchor"
 import { useOverlay, useSheet } from "./context"
@@ -160,6 +161,32 @@ async function yieldToMain(): Promise<void> {
 function lostReason(model: OverlayModel, source: Source): "missing" | "ambiguous" | undefined {
   const resolution = model.anchors.value.get(source.note.id)
   return resolution && resolution.status !== "anchored" ? resolution.reason : undefined
+}
+
+/** Tells the service a draft's anchor moved or came back, without carrying the cached comment. */
+export function createDraftStatusSync(model: OverlayModel, connection: Connection) {
+  const syncing = new Set<NoteId>()
+  return (
+    sources: readonly Pick<Source, "note" | "kind">[],
+    resolved: ReadonlyMap<NoteId, AnchorResolution>,
+  ) => {
+    const editing = model.composer.peek()?.editing
+    for (const { note, kind } of sources) {
+      const resolution = resolved.get(note.id)
+      if (kind !== "draft" || !resolution || note.id === editing) continue
+      const wanted = resolution.status === "anchored" ? "anchored" : "moved"
+      if (note.anchorStatus === wanted || syncing.has(note.id)) continue
+      syncing.add(note.id)
+      connection.setDraftAnchor(note, wanted).then(
+        () => {
+          syncing.delete(note.id)
+          const current = model.drafts.peek().find((draft) => draft.id === note.id)
+          if (current) model.noteUpdated({ ...current, anchorStatus: wanted })
+        },
+        () => syncing.delete(note.id),
+      )
+    }
+  }
 }
 
 export function Pins(): JSX.Element | null {
@@ -353,21 +380,7 @@ export function Pins(): JSX.Element | null {
       }
     }
 
-    function syncDraftStatus(sources: Source[], resolved: Map<NoteId, AnchorResolution>) {
-      const editing = model.composer.peek()?.editing
-      for (const { note, kind } of sources) {
-        const resolution = resolved.get(note.id)
-        if (kind !== "draft" || !resolution || note.id === editing) continue
-        const wanted = resolution.status === "anchored" ? "anchored" : "moved"
-        if (note.anchorStatus === wanted) continue
-        const body = toDraftBody(
-          { intent: note.intent, body: note.body, target: note.target, anchorStatus: wanted },
-          note.capture,
-        )
-        connection.putDraft(note.id, body)
-        model.noteUpdated({ ...note, ...body })
-      }
-    }
+    const syncDraftStatus = createDraftStatusSync(model, connection)
 
     function startPass() {
       timer = null

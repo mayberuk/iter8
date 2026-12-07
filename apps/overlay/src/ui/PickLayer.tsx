@@ -48,7 +48,6 @@ type Lead = ResolvedSourceLead | "pending" | null
 type Run = {
   controller: AbortController
   target: NoteTarget
-  before: ReadonlySet<NoteId>
   noteId: NoteId | null
   attach: boolean
   marked: boolean
@@ -337,7 +336,6 @@ export function PickLayer(): JSX.Element | null {
       const current: Run = {
         controller: new AbortController(),
         target: composer.target,
-        before: new Set(model.draftOrder.peek()),
         noteId: null,
         attach: true,
         marked: composer.shot !== null,
@@ -402,8 +400,8 @@ export function PickLayer(): JSX.Element | null {
 
     function bindSaved(current: Run) {
       run.current = null
-      const id = model.draftOrder.peek().find((noteId) => !current.before.has(noteId))
-      if (id === undefined) {
+      const id = model.lastCreatedId()
+      if (id === null) {
         current.controller.abort()
         return
       }

@@ -1,4 +1,5 @@
 import {
+  type AnchorStatus,
   type AttachResult,
   type ChatSetting,
   type ChatToggle,
@@ -154,6 +155,7 @@ export function createConnection(deps: {
       } catch {
         return
       }
+      if (message.type === "draft" && hasUnsavedWrite(message.note.id)) return
       deps.onMessage(message)
       if (message.type === "draining") {
         deps.onEvent({ kind: "draining" })
@@ -241,6 +243,10 @@ export function createConnection(deps: {
     for (const key of [...pending.keys()]) startWrite(key)
   }
 
+  function hasUnsavedWrite(id: NoteId): boolean {
+    return pending.has(id) || inflight.has(id)
+  }
+
   function dropQueued(key: WriteKey): void {
     pending.delete(key)
     inflight.delete(key)
@@ -262,6 +268,19 @@ export function createConnection(deps: {
     },
     putDraft(id: NoteId, body: DraftBody): void {
       enqueue(id, body)
+    },
+    async setDraftAnchor(note: Note, anchorStatus: AnchorStatus): Promise<void> {
+      await json(
+        "putDraft",
+        {
+          intent: note.intent,
+          body: note.body,
+          target: note.target,
+          anchorStatus,
+          anchorOnly: true,
+        },
+        note.id,
+      )
     },
     async deleteDraft(id: NoteId): Promise<void> {
       await json("deleteDraft", undefined, id)
