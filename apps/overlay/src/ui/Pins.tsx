@@ -167,7 +167,7 @@ function lostReason(model: OverlayModel, source: Source): "missing" | "ambiguous
  * A draft is judged only on the path it was captured on: its element is absent elsewhere, so a
  * second overlay on another path would write "moved" and the two would overwrite each other forever.
  */
-export function onDraftPath(note: Note, pathname: string): boolean {
+function onDraftPath(note: Note, pathname: string): boolean {
   const url = note.capture?.url
   return url === undefined || new URL(url).pathname === pathname
 }
