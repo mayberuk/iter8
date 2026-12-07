@@ -156,6 +156,30 @@ test('enqueue only reconfirms a successfully submitted round, once per batch', (
   expect(enqueue(emptyQueue, [first]).queue.waiting).toEqual([first]);
 });
 
+type Owned = AgentDelivery & { session: { owner: string } };
+
+function ownedRound(id: string, owner: string): Owned {
+  return { kind: 'round', pointer: pointer(id, 'larkspur', 2), text: `Review round ${id} from larkspur · 2 notes — run \`iter8 show ${id}\``, session: { owner } };
+}
+
+test('a round submitted under one owner is submitted again, not reconfirmed, when offered to another owner', () => {
+  const first = ownedRound('R4', 'O-4f2a');
+  const submitted = finishCurrent(startNext(enqueue(emptyQueue as SubmitQueue<Owned>, [first]).queue).queue, true);
+
+  const sameOwner = enqueue(submitted, [ownedRound('R4', 'O-4f2a')]);
+  expect(sameOwner.queue.waiting).toEqual([]);
+  expect(sameOwner.reconfirm).toEqual(['R4']);
+
+  const offered = ownedRound('R4', 'O-next');
+  const otherOwner = enqueue(submitted, [offered]);
+  expect(otherOwner.queue.waiting).toEqual([offered]);
+  expect(otherOwner.reconfirm).toEqual([]);
+
+  const resubmitted = finishCurrent(startNext(otherOwner.queue).queue, true);
+  expect(enqueue(resubmitted, [ownedRound('R4', 'O-next')]).reconfirm).toEqual(['R4']);
+  expect(enqueue(resubmitted, [ownedRound('R4', 'O-4f2a')]).reconfirm).toEqual(['R4']);
+});
+
 test('a malformed re-offer of an accepted round is dropped without reconfirming', () => {
   const first = round('R12', POINTER_PLURAL);
   const submitted = finishCurrent(startNext(enqueue(emptyQueue, [first]).queue).queue, true);

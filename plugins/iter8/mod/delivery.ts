@@ -31,7 +31,14 @@ export function isWellFormed(delivery: AgentDelivery): boolean {
   return at !== -1 && delivery.text.indexOf(PAGE_MESSAGE_CLOSE, at + open.length) !== -1;
 }
 
-export type SubmitQueue<T extends AgentDelivery = AgentDelivery> = {
+type OwnerScoped = { session?: { owner: string } };
+
+function submitKey(delivery: AgentDelivery & OwnerScoped & { kind: 'round' }): string {
+  const owner = delivery.session?.owner;
+  return owner === undefined ? delivery.pointer.roundId : `${owner}:${delivery.pointer.roundId}`;
+}
+
+export type SubmitQueue<T extends AgentDelivery & OwnerScoped = AgentDelivery> = {
   waiting: readonly T[];
   inFlight: T | null;
   recentlySubmitted: readonly string[];
@@ -39,7 +46,7 @@ export type SubmitQueue<T extends AgentDelivery = AgentDelivery> = {
 
 export const emptyQueue: SubmitQueue<never> = { waiting: [], inFlight: null, recentlySubmitted: [] };
 
-export function enqueue<T extends AgentDelivery>(
+export function enqueue<T extends AgentDelivery & OwnerScoped>(
   queue: SubmitQueue<T>,
   deliveries: readonly T[],
 ): { queue: SubmitQueue<T>; dropped: T[]; reconfirm: string[] } {
@@ -60,7 +67,7 @@ export function enqueue<T extends AgentDelivery>(
     if (delivery.kind === 'round') {
       const { roundId } = delivery.pointer;
       if (pending.has(roundId)) continue;
-      if (queue.recentlySubmitted.includes(roundId)) {
+      if (queue.recentlySubmitted.includes(submitKey(delivery))) {
         reconfirm.add(roundId);
         continue;
       }
@@ -71,15 +78,15 @@ export function enqueue<T extends AgentDelivery>(
   return { queue: { ...queue, waiting }, dropped, reconfirm: [...reconfirm] };
 }
 
-export function startNext<T extends AgentDelivery>(queue: SubmitQueue<T>): { queue: SubmitQueue<T>; submit: T | null } {
+export function startNext<T extends AgentDelivery & OwnerScoped>(queue: SubmitQueue<T>): { queue: SubmitQueue<T>; submit: T | null } {
   const [head, ...rest] = queue.waiting;
   if (queue.inFlight !== null || head === undefined) return { queue, submit: null };
   return { queue: { ...queue, waiting: rest, inFlight: head }, submit: head };
 }
 
-export function finishCurrent<T extends AgentDelivery>(queue: SubmitQueue<T>, accepted: boolean): SubmitQueue<T> {
+export function finishCurrent<T extends AgentDelivery & OwnerScoped>(queue: SubmitQueue<T>, accepted: boolean): SubmitQueue<T> {
   const recentlySubmitted = accepted && queue.inFlight?.kind === 'round'
-    ? [...queue.recentlySubmitted, queue.inFlight.pointer.roundId].slice(-RECENT_ROUND_LIMIT)
+    ? [...queue.recentlySubmitted, submitKey(queue.inFlight)].slice(-RECENT_ROUND_LIMIT)
     : queue.recentlySubmitted;
   return { ...queue, inFlight: null, recentlySubmitted };
 }
