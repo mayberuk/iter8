@@ -4,7 +4,7 @@ import type { JSX } from "preact"
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks"
 import { captureRegion } from "../enrich/crop"
 import { SHOT_CHANGED, SHOT_UPLOAD_FAILED } from "../enrich/run"
-import { type MarkupTool, type Shape, toDraftBody } from "../model"
+import { type MarkupTool, type OverlayModel, type Shape, toDraftBody } from "../model"
 import { part } from "../parts"
 import { regionTarget } from "../pick/snapshot"
 import { useOverlay, useSheet } from "./context"
@@ -626,6 +626,17 @@ function MarkupDialog({ view }: { view: Signal<View> }): JSX.Element | null {
   )
 }
 
+export function bindShotNote<T extends { noteId: NoteId | null }>(
+  model: OverlayModel,
+  current: T,
+  settle: (current: T) => void,
+  finish: (current: T) => void,
+) {
+  current.noteId = model.lastCreatedId()
+  if (current.noteId !== null) settle(current)
+  else finish(current)
+}
+
 export function Markup(): JSX.Element | null {
   useSheet(markupCss)
   const { model, connection, host, root, errors } = useOverlay()
@@ -781,9 +792,7 @@ export function Markup(): JSX.Element | null {
     if (!current) return
     if (!composer) {
       if (was?.shot && was.saving && current.flat !== null) {
-        current.noteId = model.lastCreatedId()
-        if (current.noteId !== null) settle(current)
-        else finish(current)
+        bindShotNote(model, current, settle, finish)
       } else if (was?.shot) finish(current)
       return
     }

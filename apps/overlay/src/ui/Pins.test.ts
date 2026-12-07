@@ -64,7 +64,10 @@ describe("draft anchor status sync", () => {
     model.noteUpdated({ ...draft, body: "Edited from another tab." })
     settle[0]?.resolve()
     await flush()
-    expect(model.drafts.value[0]).toMatchObject({ body: "Edited from another tab.", anchorStatus: "moved" })
+    expect(model.drafts.value[0]).toMatchObject({
+      body: "Edited from another tab.",
+      anchorStatus: "moved",
+    })
   })
 
   test("an unchanged status sends nothing", () => {

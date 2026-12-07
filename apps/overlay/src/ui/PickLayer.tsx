@@ -11,7 +11,7 @@ import type { JSX } from "preact"
 import { useEffect, useRef, useState } from "preact/hooks"
 import { enrich, enrichPart } from "../enrich/run"
 import { loadSourceLookup } from "../enrich/source"
-import { type Mode, toDraftBody } from "../model"
+import { type Mode, type OverlayModel, toDraftBody } from "../model"
 import { findPart, PARTS, partTarget, refindPart, resolvePart } from "../parts"
 import { parentAcrossShadow, resolveAnchor, resolveSelector } from "../pick/anchor"
 import { identityOf, regionTarget, snapshotElement } from "../pick/snapshot"
@@ -45,7 +45,7 @@ type Rect = { x: number; y: number; w: number; h: number }
 type Size = { w: number; h: number }
 type Lead = ResolvedSourceLead | "pending" | null
 
-type Run = {
+export type Run = {
   controller: AbortController
   target: NoteTarget
   noteId: NoteId | null
@@ -53,6 +53,17 @@ type Run = {
   marked: boolean
   lastInput: number
   capture: Capture | null
+}
+
+export function bindSavedNote(model: OverlayModel, current: Run, deliver: (current: Run) => void) {
+  const id = model.lastCreatedId()
+  if (id === null) {
+    current.controller.abort()
+    return
+  }
+  current.noteId = id
+  const note = model.drafts.peek().find((draft) => draft.id === id)
+  if (current.capture && !note?.capture) deliver(current)
 }
 
 /**
@@ -400,14 +411,7 @@ export function PickLayer(): JSX.Element | null {
 
     function bindSaved(current: Run) {
       run.current = null
-      const id = model.lastCreatedId()
-      if (id === null) {
-        current.controller.abort()
-        return
-      }
-      current.noteId = id
-      const note = model.drafts.peek().find((draft) => draft.id === id)
-      if (current.capture && !note?.capture) deliver(current)
+      bindSavedNote(model, current, deliver)
     }
 
     let previous = model.composer.peek()
