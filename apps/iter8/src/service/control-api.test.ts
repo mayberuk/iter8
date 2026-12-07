@@ -1742,7 +1742,7 @@ describe("hook waits and prompts, in depth", () => {
         if (route === "wait") expect(firstBody.outcome).toBe("woken")
       }
       expect(announcements()).toEqual(pointers.slice(0, 5).map((p) => ({ round_id: p.roundId })))
-      expect(events.flatMap((event) => event.type === "round" ? [event.round.id] : [])).toEqual(
+      expect(events.flatMap((event) => (event.type === "round" ? [event.round.id] : []))).toEqual(
         pointers.slice(0, 5).map((p) => p.roundId),
       )
       if (count === 6) {
@@ -2441,7 +2441,10 @@ describe("agent round delivery confirmation", () => {
     const wait = t.app.request(t.waitUrl + "&delivery=confirm")
     await until("the busy mod wait to arm", () => t.waiters.isArmed(owner))
     await t.post("/agent/turn", { owner, state: "idle" })
-    expect(await (await wait).json()).toEqual({ outcome: "deliver", deliveries: [deliveryFor(round)] })
+    expect(await (await wait).json()).toEqual({
+      outcome: "deliver",
+      deliveries: [deliveryFor(round)],
+    })
     expect(t.announcements()).toEqual([])
     expect(t.roundEvents()).toEqual([])
   })
@@ -2566,7 +2569,9 @@ describe("agent round delivery confirmation", () => {
       ["unknown-owner", 404, "Unknown owner unknown-owner"],
       [t.session.ownerId, 409, `Owner ${t.session.ownerId} is gone`],
     ] as const) {
-      const wait = await t.app.request(`/agent/wait?owner=${owner}&timeoutSeconds=1&delivery=confirm`)
+      const wait = await t.app.request(
+        `/agent/wait?owner=${owner}&timeoutSeconds=1&delivery=confirm`,
+      )
       const ack = await t.post("/agent/delivered", { owner, rounds: [round.id] })
       expect([wait.status, ack.status]).toEqual([status, status])
       expect([await wait.text(), await ack.text()]).toEqual([message, message])

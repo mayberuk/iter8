@@ -212,7 +212,11 @@ export function createControlApi(deps: ControlApiDeps) {
     { limit, only }: { limit?: number; only?: "send-now" } = {},
   ): RoundPointer[] {
     const pointers = deps.inbox.pending(ownerId, label, only).slice(0, limit)
-    announceRounds(ownerId, label, pointers.map((pointer) => pointer.roundId))
+    announceRounds(
+      ownerId,
+      label,
+      pointers.map((pointer) => pointer.roundId),
+    )
     return pointers
   }
 
@@ -339,7 +343,8 @@ export function createControlApi(deps: ControlApiDeps) {
         const deliveries: AgentDelivery[] = []
         if (deps.owners.state(owner).status !== "busy") {
           const label = labelOf(owner)
-          const pointers = delivery === "confirm" ? offerRounds(owner, label) : deliver(owner, label)
+          const pointers =
+            delivery === "confirm" ? offerRounds(owner, label) : deliver(owner, label)
           for (const pointer of pointers) {
             deliveries.push({ kind: "round", pointer, text: formatPointer(pointer) })
           }
