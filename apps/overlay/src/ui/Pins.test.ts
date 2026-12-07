@@ -49,6 +49,24 @@ describe("draft anchor status sync", () => {
     expect({ ...held, anchorStatus: draft.anchorStatus }).toEqual(draft)
   })
 
+  test("an anchor that comes back after a successful update is sent again as anchored", async () => {
+    const { calls, settle, run } = setup()
+    run(lost)
+    settle[0]?.resolve()
+    await flush()
+    run(found)
+    expect(calls.map((call) => call.status)).toEqual(["moved", "anchored"])
+  })
+
+  test("a remote edit that lands while the update is in flight survives the update's success", async () => {
+    const { model, settle, run, draft } = setup()
+    run(lost)
+    model.noteUpdated({ ...draft, body: "Edited from another tab." })
+    settle[0]?.resolve()
+    await flush()
+    expect(model.drafts.value[0]).toMatchObject({ body: "Edited from another tab.", anchorStatus: "moved" })
+  })
+
   test("an unchanged status sends nothing", () => {
     const { calls, run } = setup()
     run(found)
