@@ -333,3 +333,13 @@ test('every operation sequence up to length 6 keeps the queue FIFO, single-fligh
   }
   expect(checked).toBe(1 + 5 + 25 + 125 + 625 + 3125 + 15625);
 });
+
+test('a round still waiting under the old owner is retargeted to the new owner instead of queued twice', () => {
+  const next = ownedRound('R5', 'O-4f2a');
+  const queued = enqueue(emptyQueue as SubmitQueue<Owned>, [ownedRound('R4', 'O-4f2a'), next]).queue;
+  const offered = ownedRound('R5', 'O-next');
+  const result = enqueue(queued, [offered]);
+  expect(result.queue.waiting).toEqual([ownedRound('R4', 'O-4f2a'), offered]);
+  expect(result.reconfirm).toEqual([]);
+  expect(enqueue(result.queue, [ownedRound('R5', 'O-next')]).queue.waiting).toEqual(result.queue.waiting);
+});

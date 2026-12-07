@@ -52,9 +52,12 @@ export function enqueue<T extends AgentDelivery & OwnerScoped>(
 ): { queue: SubmitQueue<T>; dropped: T[]; reconfirm: string[] } {
   const waiting = [...queue.waiting];
   const pending = new Set<string>();
-  for (const delivery of waiting) {
-    if (delivery.kind === 'round') pending.add(delivery.pointer.roundId);
-  }
+  const queuedAt = new Map<string, number>();
+  waiting.forEach((delivery, index) => {
+    if (delivery.kind !== 'round') return;
+    pending.add(delivery.pointer.roundId);
+    queuedAt.set(delivery.pointer.roundId, index);
+  });
   if (queue.inFlight?.kind === 'round') pending.add(queue.inFlight.pointer.roundId);
 
   const dropped: T[] = [];
@@ -66,7 +69,14 @@ export function enqueue<T extends AgentDelivery & OwnerScoped>(
     }
     if (delivery.kind === 'round') {
       const { roundId } = delivery.pointer;
-      if (pending.has(roundId)) continue;
+      if (pending.has(roundId)) {
+        // A queued copy belongs to the owner it was offered to; after a reattach the service re-offers
+        // the round to the new owner, so the queued copy must take that owner or its confirmation goes nowhere.
+        const index = queuedAt.get(roundId);
+        const queued = index === undefined ? undefined : waiting[index];
+        if (index !== undefined && queued?.session?.owner !== delivery.session?.owner) waiting[index] = delivery;
+        continue;
+      }
       if (queue.recentlySubmitted.includes(submitKey(delivery))) {
         reconfirm.add(roundId);
         continue;
