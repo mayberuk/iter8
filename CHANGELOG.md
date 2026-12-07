@@ -8,6 +8,19 @@ For earlier history, see the git tags.
 
 ## [Unreleased]
 
+### Added
+
+- Live `draft` and `draft-removed` events notify every connected client on a page when a draft is created, updated or deleted.
+- An optional `anchorOnly: true` field lets clients update a draft’s anchor status on its own.
+
+### Fixed
+
+- Hooks that return up to five round pointers leave the sixth and later rounds pending for the next call.
+- `iter8 open` preserves the requested path, query and fragment in the URL it prints.
+- `iter8 open` refuses to take a page from another live session. Use `iter8 attach` to move it.
+- Retrying a draft create with the same `idempotencyKey` returns the first draft without creating a duplicate.
+- Anchor-only updates preserve the draft’s comment.
+
 ## [0.5.0] - 2026-11-03
 
 The first release from the public repository.

@@ -5,6 +5,10 @@ description: Guides the agent through iter8 review rounds, resolving notes, open
 
 # /iter8:rounds
 
+Use the inside-RuCode instructions only when `printenv CLAUDE_CODE_ENTRYPOINT` prints exactly `t3-code`.
+Use the plain terminal instructions if the variable is unset or has any other value.
+`T3CODE_THREAD_ID` alone is insufficient because RuCode terminals set it too.
+
 1. Find the round. A round pointer reaches you one of three ways:
    - a hook line, such as `Review round R12 from …`; use its `R…` id;
    - a turn the iter8 plugin started, whose user message opens with Claude Code's
@@ -40,12 +44,19 @@ description: Guides the agent through iter8 review rounds, resolving notes, open
 4. Act by intent. Edit for `fix` and `change`. Answer for `question`. Leave the
    element as it is for `keep`.
 
-5. Resolve each note with `iter8 done <NOTE>`, where `<NOTE>` is an `N…` id, after
-   the change or answer is complete; for `keep`, resolve after confirming it is
-   left as requested. Add `--reply "<text>"` for an answer or a one-line account
-   of what changed.
+5. Resolve each note after the change or answer is complete. For `keep`, resolve
+   after confirming it is left as requested. Use its `N…` id for `<NOTE>`.
+
+   In a plain terminal, resolve each note with `iter8 done <NOTE>`. Add
+   `--reply "<text>"` for an answer or a one-line account of what changed.
+
+   Inside RuCode, use `iter8 done <NOTE> --json`, or
+   `iter8 done <NOTE> --json --reply "<text>"` to include the reply.
+   RuCode uses the `roundId` in the JSON output to show a round card. The plain form creates no card.
+
    A note held for a later build is not left open; reply naming where it is recorded
    and close it with `iter8 done <NOTE> --reply "held: recorded in <doc path> for <build>"`.
+   Inside RuCode, add `--json` to that held-note command.
 
 6. Answer page messages in the turn. Your replies in a turn are shown on the page
    the session is working for, as finished messages. Keep resolving notes with
@@ -53,8 +64,15 @@ description: Guides the agent through iter8 review rounds, resolving notes, open
 
 7. Open a page with `iter8 open <TARGET>`, where `<TARGET>` is a dev-server URL
    or an HTML folder. Repeat `--upstream <url>` for extra ports the app calls.
-   Give the user the URL it prints; do not invent hostnames or ports. Use
-   `iter8 attach <PAGE>` to pair an already-open page with this session.
+   In a plain terminal, give the user the URL it prints. Do not invent hostnames or ports.
+
+   Inside RuCode, use RuCode’s `preview_open` tool to open the exact URL printed by `iter8 open`.
+   Keep the `*.localhost` hostname, port, path, query and fragment unchanged.
+   Tell the reviewer that if no turn arrives after pressing Send, they should paste the round id (`R…`) in the chat.
+
+   In either mode, `iter8 open` exits 4 if another live session owns the page.
+   Relay the refusal to the user and run `iter8 attach <PAGE>` only if they ask to move the page.
+   This command pairs an already-open page with this session.
 
    To start the site for the user, run `iter8 run` (or `iter8 run -- <cmd>`) as a
    background task: it stays in the foreground to serve the app, so a normal Bash

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The mod confirms round delivery only after submitting the prompt successfully.
+- The rounds skill opens pages in RuCode’s preview, asks the reviewer to paste the round ID if no turn arrives after Send, and uses JSON note resolutions to show round cards.
+
 ## 0.4.0 — 2026-11-03
 
 - The plugin now lives in the iter8 repository (`plugins/iter8/`, listed by `.claude-plugin/marketplace.json`) and installs over HTTPS with no `gh` login: `/plugin marketplace add mayberuk/iter8`, then `/plugin install iter8@iter8`. The pinned iter8 release is unchanged (v0.4.6). Test data and docs no longer carry personal names or hostnames.
