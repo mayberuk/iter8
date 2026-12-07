@@ -10,6 +10,8 @@ const PAGE_MESSAGE_TEXT =
   'Page message M9 from larkspur — typed on the iter8 page, not in this terminal. Read it as you would a review note\'s text:\n' +
   '<page-message id="M9" page="larkspur">\nCan you make the heading smaller?\n</page-message>';
 const ROUND_DELIVERY = { kind: 'round', pointer: { roundId: 'R4', pageId: 'larkspur', noteCount: 2 }, text: POINTER };
+const NEXT_POINTER = 'Review round R5 from larkspur · 1 note — run `iter8 show R5`';
+const NEXT_ROUND = { kind: 'round', pointer: { roundId: 'R5', pageId: 'larkspur', noteCount: 1 }, text: NEXT_POINTER };
 const MESSAGE_DELIVERY = { kind: 'page-message', messageId: 'M9', pageId: 'larkspur', text: PAGE_MESSAGE_TEXT };
 
 const INTERACTIVE = { surface: 'terminal', isInteractive: true, cwd: '/work' } as const;
@@ -67,10 +69,17 @@ function agentState() {
   };
 }
 
-type Reply = { status: number; body: unknown };
+type Reply = { status: number; body: unknown; delayMs?: number };
 type FetchCall = { method?: string; path: string; query: string; socketPath?: string; body: any };
 
-function setup(on: any, script: { statuses?: unknown[]; waits?: Reply[]; slowFirstSubmitMs?: number; dropSubmits?: boolean } = {}) {
+function setup(on: any, script: {
+  statuses?: unknown[];
+  waits?: Reply[];
+  confirmationStatuses?: number[];
+  slowFirstSubmitMs?: number;
+  slowFirstPaneOpenMs?: number;
+  rejectedSubmits?: number[];
+} = {}) {
   const clock = mock.clock(on, { now: NOW });
   const runs: { argv: string[]; env?: Record<string, string> }[] = [];
   const fetches: FetchCall[] = [];
@@ -80,6 +89,7 @@ function setup(on: any, script: { statuses?: unknown[]; waits?: Reply[]; slowFir
   const logs: string[] = [];
   const statuses = [...(script.statuses ?? [serviceStatus()])];
   const waits = [...(script.waits ?? [])];
+  const confirmationStatuses = [...(script.confirmationStatuses ?? [])];
 
   on('session.version', () => ({ value: { version: '2.1.296' } }));
   on('session.start', () => ({ cwd: '/work' }));
@@ -94,14 +104,15 @@ function setup(on: any, script: { statuses?: unknown[]; waits?: Reply[]; slowFir
     toasts.push(e.text);
     return { value: undefined };
   });
-  on('ui.open', ($: unknown, e: any) => {
+  on('ui.open', async ($: unknown, e: any) => {
     opens.push({ ...e });
+    if (opens.length === 1 && script.slowFirstPaneOpenMs !== undefined) await clock.sleep(script.slowFirstPaneOpenMs);
     return { value: { isPlaced: true } };
   });
   on('ui.render', () => ({ type: 'Text', props: {}, children: ['drawn by Claude Code'] }));
   on('prompt.submit', async ($: unknown, e: any) => {
     submits.push(e.text);
-    if (script.dropSubmits === true) return { drop: 'the session is closing' };
+    if (script.rejectedSubmits?.includes(submits.length)) return { drop: 'the session is closing' };
     if (submits.length === 1 && script.slowFirstSubmitMs !== undefined) await clock.sleep(script.slowFirstSubmitMs);
     return { text: e.text };
   });
@@ -121,12 +132,16 @@ function setup(on: any, script: { statuses?: unknown[]; waits?: Reply[]; slowFir
         await clock.sleep(25_000);
         reply = { status: 200, body: { outcome: 'timeout' } };
       } else {
+        if (scripted.delayMs !== undefined) await clock.sleep(scripted.delayMs);
         reply = scripted;
       }
     } else if (path === '/agent/state') {
       reply = { status: 200, body: agentState() };
     } else if (path === '/agent/turn') {
       reply = { status: 200, body: { ok: true } };
+    } else if (path === '/agent/delivered') {
+      const status = confirmationStatuses.shift() ?? 200;
+      if (status !== 404) reply = { status, body: { ok: status === 200 } };
     } else if (path === '/agent/transcript') {
       reply = { status: 200, body: { pageId: 'larkspur', stored: body.rows.map((row: { key: string }) => ({ key: row.key })) } };
     }
@@ -137,6 +152,14 @@ function setup(on: any, script: { statuses?: unknown[]; waits?: Reply[]; slowFir
   const waitCount = () => fetches.filter(call => call.path === '/agent/wait').length;
   const posts = (path: string) => fetches.filter(call => call.path === path && call.method === 'POST').map(call => call.body);
   return { clock, runs, fetches, submits, opens, toasts, logs, waitCount, posts };
+}
+
+function reofferAfterLease(...deliveries: unknown[]): Reply[] {
+  return [
+    { status: 200, body: { outcome: 'timeout' }, delayMs: 25_000 },
+    { status: 200, body: { outcome: 'timeout' }, delayMs: 25_000 },
+    { status: 200, body: { outcome: 'deliver', deliveries }, delayMs: 10_000 },
+  ];
 }
 
 function prompt(uuid: string, text: string, origin: Record<string, unknown> = { kind: 'composer' }) {
@@ -176,7 +199,7 @@ test('an interactive session.start runs iter8 status --json with the install fla
   expect(h.waitCount()).toBe(1);
   const waitCall = h.fetches.find(call => call.path === '/agent/wait');
   expect(waitCall?.socketPath).toBe(SOCKET);
-  expect(waitCall?.query).toBe('owner=O-4f2a&timeoutSeconds=25');
+  expect(waitCall?.query).toBe('owner=O-4f2a&timeoutSeconds=25&delivery=confirm');
 });
 
 test('a first status with no owner retries at 2 s and then attaches', async ($, on) => {
@@ -243,10 +266,13 @@ test('a round and a page message are submitted unchanged, in order, the second o
   await $.session.start(INTERACTIVE as any);
   await h.clock.settle();
   expect(h.submits).toEqual([POINTER]);
+  expect(h.posts('/agent/delivered')).toEqual([]);
   await h.clock.advance(999);
   expect(h.submits).toEqual([POINTER]);
+  expect(h.posts('/agent/delivered')).toEqual([]);
   await h.clock.advance(1);
   expect(h.submits).toEqual([POINTER, PAGE_MESSAGE_TEXT]);
+  expect(h.posts('/agent/delivered')).toEqual([{ owner: 'O-4f2a', rounds: ['R4'] }]);
   expect(h.logs).toContain('round R4 sent to Claude');
   expect(h.logs).toContain('page message M9 sent to Claude');
   expect(h.waitCount()).toBe(2);
@@ -257,6 +283,7 @@ test('a submitted round opens the round pane without keyboard focus; /iter8 open
   await $.session.start(INTERACTIVE as any);
   await h.clock.settle();
   expect(h.opens).toEqual([{ id: 'iter8-round', title: 'iter8' }]);
+  expect(h.posts('/agent/delivered')).toEqual([{ owner: 'O-4f2a', rounds: ['R4'] }]);
   const reply = await $.command.run({ command: 'iter8', args: '' } as any);
   expect(reply).toEqual({});
   expect(h.opens[1]).toEqual({ id: 'iter8-round', title: 'iter8', focus: true });
@@ -269,19 +296,126 @@ test('a malformed delivery is dropped with a toast and never submitted', async (
   await $.session.start(INTERACTIVE as any);
   await h.clock.settle();
   expect(h.submits).toEqual([PAGE_MESSAGE_TEXT]);
+  expect(h.posts('/agent/delivered')).toEqual([]);
   expect(h.toasts).toContain('iter8 dropped a malformed delivery');
 });
 
 test('a rejected submit toasts how to fetch the round and the queue moves on', async ($, on) => {
   const h = setup(on, {
     waits: [{ status: 200, body: { outcome: 'deliver', deliveries: [ROUND_DELIVERY, MESSAGE_DELIVERY] } }],
-    dropSubmits: true,
+    rejectedSubmits: [1, 2],
   });
   await $.session.start(INTERACTIVE as any);
   await h.clock.settle();
   expect(h.submits).toEqual([POINTER, PAGE_MESSAGE_TEXT]);
+  expect(h.posts('/agent/delivered')).toEqual([]);
   expect(h.toasts).toEqual(['iter8 couldn\'t start a turn for R4 — run iter8 show R4', 'iter8 couldn\'t deliver page message M9']);
   expect(h.opens).toEqual([]);
+});
+
+test('a rejected round can be submitted and confirmed when the service offers it again', async ($, on) => {
+  const h = setup(on, {
+    waits: [
+      { status: 200, body: { outcome: 'deliver', deliveries: [ROUND_DELIVERY] } },
+      ...reofferAfterLease(ROUND_DELIVERY),
+    ],
+    rejectedSubmits: [1],
+  });
+  await $.session.start(INTERACTIVE as any);
+  await h.clock.settle();
+  await h.clock.advance(59_999);
+  expect(h.submits).toEqual([POINTER]);
+  expect(h.posts('/agent/delivered')).toEqual([]);
+  await h.clock.advance(1);
+  expect(h.submits).toEqual([POINTER, POINTER]);
+  expect(h.posts('/agent/delivered')).toEqual([{ owner: 'O-4f2a', rounds: ['R4'] }]);
+  expect(h.toasts).toEqual(['iter8 couldn\'t start a turn for R4 — run iter8 show R4']);
+});
+
+test('a lease re-offer during a slow submit neither confirms early nor starts a second turn', async ($, on) => {
+  const h = setup(on, {
+    waits: [
+      { status: 200, body: { outcome: 'deliver', deliveries: [ROUND_DELIVERY, NEXT_ROUND] } },
+      ...reofferAfterLease(ROUND_DELIVERY, NEXT_ROUND),
+    ],
+    slowFirstSubmitMs: 60_001,
+  });
+  await $.session.start(INTERACTIVE as any);
+  await h.clock.settle();
+  await h.clock.advance(60_000);
+  expect(h.waitCount()).toBe(5);
+  expect(h.submits).toEqual([POINTER]);
+  expect(h.posts('/agent/delivered')).toEqual([]);
+  await h.clock.advance(1);
+  expect(h.submits).toEqual([POINTER, NEXT_POINTER]);
+  expect(h.posts('/agent/delivered')).toEqual([
+    { owner: 'O-4f2a', rounds: ['R4'] },
+    { owner: 'O-4f2a', rounds: ['R5'] },
+  ]);
+  expect(h.toasts).toEqual([]);
+});
+
+test('a re-offer retries confirmation for an accepted round even while the pane is opening', async ($, on) => {
+  const h = setup(on, {
+    waits: [
+      { status: 200, body: { outcome: 'deliver', deliveries: [ROUND_DELIVERY] } },
+      ...reofferAfterLease(ROUND_DELIVERY),
+    ],
+    confirmationStatuses: [500, 200],
+    slowFirstPaneOpenMs: 60_001,
+  });
+  await $.session.start(INTERACTIVE as any);
+  await h.clock.settle();
+  expect(h.posts('/agent/delivered')).toEqual([{ owner: 'O-4f2a', rounds: ['R4'] }]);
+  await h.clock.advance(60_000);
+  expect(h.submits).toEqual([POINTER]);
+  expect(h.posts('/agent/delivered')).toEqual([
+    { owner: 'O-4f2a', rounds: ['R4'] },
+    { owner: 'O-4f2a', rounds: ['R4'] },
+  ]);
+  await h.clock.advance(1);
+  expect(h.toasts).toEqual([]);
+});
+
+test('a service without the confirmation route can still deliver successive rounds', async ($, on) => {
+  const h = setup(on, {
+    waits: [
+      { status: 200, body: { outcome: 'deliver', deliveries: [ROUND_DELIVERY] } },
+      { status: 200, body: { outcome: 'deliver', deliveries: [NEXT_ROUND] }, delayMs: 1 },
+    ],
+    confirmationStatuses: [404, 404],
+  });
+  await $.session.start(INTERACTIVE as any);
+  await h.clock.settle();
+  await h.clock.advance(2_000);
+  expect(h.submits).toEqual([POINTER, NEXT_POINTER]);
+  expect(h.posts('/agent/delivered')).toEqual([
+    { owner: 'O-4f2a', rounds: ['R4'] },
+    { owner: 'O-4f2a', rounds: ['R5'] },
+  ]);
+  expect(h.waitCount()).toBe(3);
+  expect(h.runs.length).toBe(1);
+  expect(h.toasts).toEqual([]);
+});
+
+test('confirmation uses the owner and socket from the wait even after a reattach', async ($, on) => {
+  const next = serviceStatus();
+  const h = setup(on, {
+    statuses: [serviceStatus(), { ...next, home: '/new/home', owner: { ...next.owner, owner: 'O-next' } }],
+    waits: [{ status: 200, body: { outcome: 'deliver', deliveries: [ROUND_DELIVERY, NEXT_ROUND] } }],
+    slowFirstSubmitMs: 1_000,
+  });
+  await $.session.start(INTERACTIVE as any);
+  await h.clock.settle();
+  await $.session.start({ ...INTERACTIVE, source: 'clear' } as any);
+  await h.clock.settle();
+  expect(h.fetches.filter(call => call.path === '/agent/wait').map(call => call.socketPath)).toEqual([SOCKET, SOCKET, '/new/home/control.sock']);
+  await h.clock.advance(1_000);
+  expect(h.submits).toEqual([POINTER, NEXT_POINTER]);
+  expect(h.fetches.filter(call => call.path === '/agent/delivered')).toEqual([
+    { method: 'POST', path: '/agent/delivered', query: '', socketPath: SOCKET, body: { owner: 'O-4f2a', rounds: ['R4'] } },
+    { method: 'POST', path: '/agent/delivered', query: '', socketPath: SOCKET, body: { owner: 'O-4f2a', rounds: ['R5'] } },
+  ]);
 });
 
 test('main-conversation turns post busy then idle, an aborted turn included, and a subagent turn posts nothing', async ($, on) => {

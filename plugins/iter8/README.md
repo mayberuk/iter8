@@ -36,9 +36,9 @@ Hooks only ever hand the agent a pointer, for example:
 Review round R12 from larkspur · 7 notes — run `iter8 show R12`
 ```
 
-The plugin validates every pointer. SessionStart and UserPromptSubmit pass at most
-five lines per hook. Send now passes every pointer `iter8 hook tool` prints,
-because a dropped line would never be announced again. Note text and captured
+The plugin validates every pointer. The service hands SessionStart, UserPromptSubmit
+and the wake listener at most five pointers per call and keeps the rest pending.
+Send now passes every pointer `iter8 hook tool` prints. Note text and captured
 page content never enter context through these hooks. Use `/iter8:rounds` to read
 and resolve rounds, attach pages, or leave your own pins. The wake listener relays
 pointers from stderr only on the CLI's wake exit code; it does not retry. The next
@@ -49,8 +49,8 @@ prompt or turn end re-arms it.
 The mod is a TypeScript module that the plugin loads beside its hooks. In a session
 it runs in, it takes over the wake path:
 
-- It starts a turn for each round pointer or page message the service hands out,
-  instead of the shell wake listener.
+- It starts turns for review rounds and page messages. It confirms a round to the
+  service after Claude Code accepts its turn.
 - It reports busy and idle turns to the service, so rounds wait while Claude works.
 - It shows the session's rounds in an `iter8` pane, and `/iter8` opens it.
 - It forwards the session's transcript to the service, so the page can show it.

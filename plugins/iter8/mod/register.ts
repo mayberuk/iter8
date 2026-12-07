@@ -2,7 +2,7 @@ import type { Caught, EngineInterface } from 'claude-code';
 import { emptyQueue, enqueue, finishCurrent, startNext, type AgentDelivery, type SubmitQueue } from './delivery';
 import { PANE_ID, paneTree, type PaneView } from './pane';
 import {
-  attach, reportTurn, sendTranscript, state as fetchState, wait,
+  attach, confirmDelivered, reportTurn, sendTranscript, state as fetchState, wait,
   type ServiceHost, type ServiceSession, type StateView,
 } from './service';
 import { batches, transcriptRow, type AppendedRow, type TranscriptRow } from './transcript';
@@ -25,12 +25,14 @@ type Port = {
   invalidate: () => void;
 };
 
+type OfferedDelivery = AgentDelivery & { session: ServiceSession };
+
 type ModState = {
   port: Port | null;
   connection: PaneView['connection'];
   session: ServiceSession | null;
   generation: number;
-  queue: SubmitQueue;
+  queue: SubmitQueue<OfferedDelivery>;
   view: StateView | null;
   buffer: TranscriptRow[];
   busy: boolean;
@@ -153,8 +155,8 @@ export function register(on: any): void {
     const session = s.session;
     if (generation !== s.generation || session === null) return;
     const result = await wait(port.host, session);
-    // The service marks each item delivered as it hands it out, so even a stale chain must submit it.
-    if (result.kind === 'deliver') receive(port, result.deliveries);
+    // Keep deliveries from stale waits because page messages and legacy rounds are marked delivered at hand-out.
+    if (result.kind === 'deliver') receive(port, session, result.deliveries);
     if (generation !== s.generation) return;
     switch (result.kind) {
       case 'deliver':
@@ -182,13 +184,14 @@ export function register(on: any): void {
     }
   }
 
-  function receive(port: Port, deliveries: AgentDelivery[]): void {
-    const { queue, dropped } = enqueue(s.queue, deliveries);
+  function receive(port: Port, session: ServiceSession, deliveries: AgentDelivery[]): void {
+    const { queue, dropped, reconfirm } = enqueue(s.queue, deliveries.map(delivery => ({ ...delivery, session })));
     s.queue = queue;
     for (const delivery of dropped) {
       port.debug(`iter8 dropped a malformed ${delivery.kind} delivery`);
       port.toast('iter8 dropped a malformed delivery');
     }
+    if (reconfirm.length > 0) void confirmDelivered(port.host, session, reconfirm).then(refreshState);
     drain(port);
     void refreshState();
   }
@@ -201,16 +204,22 @@ export function register(on: any): void {
     void (async () => {
       try {
         await port.submit(submit.text);
-        port.log(`${deliveryName(submit)} sent to Claude`);
-        if (submit.kind === 'round' && !s.personClosedPane) {
-          const placed = await port.open(false).catch(() => false);
-          if (!placed) port.toast(`iter8: round ${submit.pointer.roundId} sent — /iter8 shows it`);
-        }
       } catch (error) {
+        s.queue = finishCurrent(s.queue, false);
         port.debug(`iter8 could not submit ${deliveryName(submit)}: ${String(error)}`);
         port.toast(submitFailure(submit));
+        drain(port);
+        return;
       }
-      s.queue = finishCurrent(s.queue);
+      s.queue = finishCurrent(s.queue, true);
+      if (submit.kind === 'round') {
+        void confirmDelivered(port.host, submit.session, [submit.pointer.roundId]).then(refreshState);
+      }
+      port.log(`${deliveryName(submit)} sent to Claude`);
+      if (submit.kind === 'round' && !s.personClosedPane) {
+        const placed = await port.open(false).catch(() => false);
+        if (!placed) port.toast(`iter8: round ${submit.pointer.roundId} sent — /iter8 shows it`);
+      }
       drain(port);
     })();
   }
@@ -283,6 +292,7 @@ export function register(on: any): void {
       $.ui.log(`iter8 mod off: Claude Code ${version?.version ?? 'unknown'} is older than 2.1.296`, { to: 'debug' });
       return next(e);
     }
+    const debug = (text: string) => $.ui.log(text, { to: 'debug' });
     const port: Port = {
       host: {
         http: {
@@ -297,6 +307,7 @@ export function register(on: any): void {
             return { exitCode: result.exitCode, stdout: result.stdout, stderr: result.stderr };
           },
         },
+        debug,
       },
       bin: `${$.plugin.root}/bin/iter8`,
       after: (ms, fn) => $.clock.after(ms, fn),
@@ -307,7 +318,7 @@ export function register(on: any): void {
         if (result.drop !== undefined) throw new Error(String(result.drop));
       },
       log: text => $.ui.log(text),
-      debug: text => $.ui.log(text, { to: 'debug' }),
+      debug,
       toast: text => $.ui.toast(text),
       open: async focus => {
         const opened = await $.ui.open(focus ? { id: PANE_ID, title: 'iter8', focus: true } : { id: PANE_ID, title: 'iter8' });

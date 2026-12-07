@@ -10,6 +10,7 @@ const POINTER_LINE =
 const MESSAGE_ID = /^M[1-9][0-9]*$/;
 const PAGE_ID = /^[a-z][a-z0-9-]{1,30}$/;
 const PAGE_MESSAGE_CLOSE = '</page-message>';
+const RECENT_ROUND_LIMIT = 100;
 
 export function isPointerLine(line: string): boolean {
   return typeof line === 'string' && POINTER_LINE.test(line);
@@ -30,25 +31,55 @@ export function isWellFormed(delivery: AgentDelivery): boolean {
   return at !== -1 && delivery.text.indexOf(PAGE_MESSAGE_CLOSE, at + open.length) !== -1;
 }
 
-export type SubmitQueue = { waiting: readonly AgentDelivery[]; inFlight: AgentDelivery | null };
+export type SubmitQueue<T extends AgentDelivery = AgentDelivery> = {
+  waiting: readonly T[];
+  inFlight: T | null;
+  recentlySubmitted: readonly string[];
+};
 
-export const emptyQueue: SubmitQueue = { waiting: [], inFlight: null };
+export const emptyQueue: SubmitQueue<never> = { waiting: [], inFlight: null, recentlySubmitted: [] };
 
-export function enqueue(
-  queue: SubmitQueue,
-  deliveries: readonly AgentDelivery[],
-): { queue: SubmitQueue; dropped: AgentDelivery[] } {
-  const accepted = deliveries.filter(isWellFormed);
-  const dropped = deliveries.filter(delivery => !isWellFormed(delivery));
-  return { queue: { ...queue, waiting: [...queue.waiting, ...accepted] }, dropped };
+export function enqueue<T extends AgentDelivery>(
+  queue: SubmitQueue<T>,
+  deliveries: readonly T[],
+): { queue: SubmitQueue<T>; dropped: T[]; reconfirm: string[] } {
+  const waiting = [...queue.waiting];
+  const pending = new Set<string>();
+  for (const delivery of waiting) {
+    if (delivery.kind === 'round') pending.add(delivery.pointer.roundId);
+  }
+  if (queue.inFlight?.kind === 'round') pending.add(queue.inFlight.pointer.roundId);
+
+  const dropped: T[] = [];
+  const reconfirm = new Set<string>();
+  for (const delivery of deliveries) {
+    if (!isWellFormed(delivery)) {
+      dropped.push(delivery);
+      continue;
+    }
+    if (delivery.kind === 'round') {
+      const { roundId } = delivery.pointer;
+      if (pending.has(roundId)) continue;
+      if (queue.recentlySubmitted.includes(roundId)) {
+        reconfirm.add(roundId);
+        continue;
+      }
+      pending.add(roundId);
+    }
+    waiting.push(delivery);
+  }
+  return { queue: { ...queue, waiting }, dropped, reconfirm: [...reconfirm] };
 }
 
-export function startNext(queue: SubmitQueue): { queue: SubmitQueue; submit: AgentDelivery | null } {
+export function startNext<T extends AgentDelivery>(queue: SubmitQueue<T>): { queue: SubmitQueue<T>; submit: T | null } {
   const [head, ...rest] = queue.waiting;
   if (queue.inFlight !== null || head === undefined) return { queue, submit: null };
-  return { queue: { waiting: rest, inFlight: head }, submit: head };
+  return { queue: { ...queue, waiting: rest, inFlight: head }, submit: head };
 }
 
-export function finishCurrent(queue: SubmitQueue): SubmitQueue {
-  return { ...queue, inFlight: null };
+export function finishCurrent<T extends AgentDelivery>(queue: SubmitQueue<T>, accepted: boolean): SubmitQueue<T> {
+  const recentlySubmitted = accepted && queue.inFlight?.kind === 'round'
+    ? [...queue.recentlySubmitted, queue.inFlight.pointer.roundId].slice(-RECENT_ROUND_LIMIT)
+    : queue.recentlySubmitted;
+  return { ...queue, inFlight: null, recentlySubmitted };
 }
