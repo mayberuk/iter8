@@ -56,6 +56,7 @@ export type ControlApiDeps = {
   screenshots: Screenshots
   live: LiveHub
   waiters: Waiters
+  now?: () => number
   status: (owner: OwnerId | null) => ServiceStatus
   drain: () => void
   onPageOpened: (record: PageRecord) => void
@@ -101,11 +102,16 @@ const HookWaitQuery = z.object({
 })
 
 const HookStartResult = PairResult.extend({ pointers: z.array(RoundPointer) })
-const A = AGENT_ROUTES
 const HookWaitResult = z.discriminatedUnion("outcome", [
   z.object({ outcome: z.literal("woken"), pointers: z.array(RoundPointer).min(1) }),
   z.object({ outcome: z.enum(["replaced", "timeout", "cancelled"]) }),
 ])
+const A = AGENT_ROUTES
+
+// Match the plugin's filter_pointers cap so the service never announces a pointer the hook drops.
+const HOOK_POINTER_CAP = 5
+const OFFER_LEASE_MS = 60_000
+type RoundOffer = { label: string; expiresAt: number }
 
 const [ServerTarget, FolderTarget] = Page.shape.target.options
 const OpenBody = Caller.extend({
@@ -139,6 +145,8 @@ const noOwner = "No paired owner resolved; run this from the agent session or pa
 
 export function createControlApi(deps: ControlApiDeps) {
   const listenerOf = (ownerId: OwnerId) => (deps.waiters.isArmed(ownerId) ? "armed" : "none")
+  const now = deps.now ?? Date.now
+  const offers = new Map<OwnerId, Map<RoundId, RoundOffer>>()
 
   // An explicit --owner naming no known owner refuses rather than acting as an ownerless person.
   function resolveCaller(caller: Caller): { owner: OwnerId | null } | null {
@@ -187,16 +195,39 @@ export function createControlApi(deps: ControlApiDeps) {
     pushChat(ownerId)
   }
 
-  function deliver(ownerId: OwnerId, label: string, only?: "send-now"): RoundPointer[] {
-    const pointers = deps.inbox.pending(ownerId, label, only)
-    deps.inbox.announce(
-      ownerId,
-      label,
-      pointers.map((pointer) => pointer.roundId),
-    )
-    for (const pointer of pointers) {
-      const round = deps.inbox.round(pointer.roundId)
+  function announceRounds(ownerId: OwnerId, label: string, roundIds: RoundId[]): void {
+    deps.inbox.announce(ownerId, label, roundIds)
+    const ownerOffers = offers.get(ownerId)
+    for (const roundId of roundIds) {
+      if (ownerOffers?.get(roundId)?.label === label) ownerOffers.delete(roundId)
+      const round = deps.inbox.round(roundId)
       if (round) pushRound(round)
+    }
+    if (ownerOffers?.size === 0) offers.delete(ownerId)
+  }
+
+  function deliver(
+    ownerId: OwnerId,
+    label: string,
+    { limit, only }: { limit?: number; only?: "send-now" } = {},
+  ): RoundPointer[] {
+    const pointers = deps.inbox.pending(ownerId, label, only).slice(0, limit)
+    announceRounds(ownerId, label, pointers.map((pointer) => pointer.roundId))
+    return pointers
+  }
+
+  function offerRounds(ownerId: OwnerId, label: string): RoundPointer[] {
+    const ownerOffers = offers.get(ownerId) ?? new Map<RoundId, RoundOffer>()
+    const offeredAt = now()
+    const pointers = deps.inbox.pending(ownerId, label).filter((pointer) => {
+      const prior = ownerOffers.get(pointer.roundId)
+      return prior === undefined || prior.expiresAt <= offeredAt
+    })
+    if (pointers.length) {
+      for (const { roundId } of pointers) {
+        ownerOffers.set(roundId, { label, expiresAt: offeredAt + OFFER_LEASE_MS })
+      }
+      offers.set(ownerId, ownerOffers)
     }
     return pointers
   }
@@ -225,7 +256,7 @@ export function createControlApi(deps: ControlApiDeps) {
     .post("/hook/start", zValidator("json", HookStart), (c) => {
       const registered = deps.owners.register(c.req.valid("json"))
       const ownerId = registered.owner
-      const pointers = deliver(ownerId, registered.process.label)
+      const pointers = deliver(ownerId, registered.process.label, { limit: HOOK_POINTER_CAP })
       pushPairing(ownerId)
       const pairing = deps.owners.pairing(ownerId, registered.generation, listenerOf(ownerId))
       return c.json(HookStartResult.parse({ pairing, pointers }), 200)
@@ -235,7 +266,7 @@ export function createControlApi(deps: ControlApiDeps) {
       const ownerId = deps.owners.byPid(pid)
       if (!ownerId) return c.text(`No owner registered for pid ${pid}`, 404)
       deps.owners.setBusy(ownerId, true)
-      const pointers = deliver(ownerId, labelOf(ownerId))
+      const pointers = deliver(ownerId, labelOf(ownerId), { limit: HOOK_POINTER_CAP })
       pushPairing(ownerId)
       return c.json(HookPointers.parse({ pointers }), 200)
     })
@@ -256,7 +287,9 @@ export function createControlApi(deps: ControlApiDeps) {
         return c.json(HookWaitResult.parse({ outcome: "replaced" }), 200)
       }
       const ready =
-        deps.owners.state(ownerId).status === "busy" ? [] : deliver(ownerId, labelOf(ownerId))
+        deps.owners.state(ownerId).status === "busy"
+          ? []
+          : deliver(ownerId, labelOf(ownerId), { limit: HOOK_POINTER_CAP })
       if (ready.length) {
         return c.json(HookWaitResult.parse({ outcome: "woken", pointers: ready }), 200)
       }
@@ -270,7 +303,9 @@ export function createControlApi(deps: ControlApiDeps) {
         pushPairing(ownerId)
         if (outcome !== "woken") return c.json(HookWaitResult.parse({ outcome }), 200)
         const pointers =
-          deps.owners.state(ownerId).status === "busy" ? [] : deliver(ownerId, labelOf(ownerId))
+          deps.owners.state(ownerId).status === "busy"
+            ? []
+            : deliver(ownerId, labelOf(ownerId), { limit: HOOK_POINTER_CAP })
         if (pointers.length) return c.json(HookWaitResult.parse({ outcome, pointers }), 200)
       }
     })
@@ -291,11 +326,11 @@ export function createControlApi(deps: ControlApiDeps) {
       const { pid } = c.req.valid("json")
       const owner = deps.owners.byPid(pid)
       if (!owner) return c.text(`No owner registered for pid ${pid}`, 404)
-      const pointers = deliver(owner, labelOf(owner), "send-now")
+      const pointers = deliver(owner, labelOf(owner), { only: "send-now" })
       return c.json(HookPointers.parse({ pointers }), 200)
     })
     .get(A.wait.path, zValidator("query", A.wait.request), async (c) => {
-      const { owner, timeoutSeconds } = c.req.valid("query")
+      const { owner, timeoutSeconds, delivery } = c.req.valid("query")
       if (!deps.owners.resolve([], owner)) return c.text(`Unknown owner ${owner}`, 404)
       if (deps.owners.state(owner).status === "gone") return c.text(`Owner ${owner} is gone`, 409)
 
@@ -303,7 +338,9 @@ export function createControlApi(deps: ControlApiDeps) {
       for (;;) {
         const deliveries: AgentDelivery[] = []
         if (deps.owners.state(owner).status !== "busy") {
-          for (const pointer of deliver(owner, labelOf(owner))) {
+          const label = labelOf(owner)
+          const pointers = delivery === "confirm" ? offerRounds(owner, label) : deliver(owner, label)
+          for (const pointer of pointers) {
             deliveries.push({ kind: "round", pointer, text: formatPointer(pointer) })
           }
         }
@@ -329,6 +366,38 @@ export function createControlApi(deps: ControlApiDeps) {
         pushPairing(owner)
         if (outcome !== "woken") return c.json(AgentWaitResult.parse({ outcome }), 200)
       }
+    })
+    .post(A.delivered.path, zValidator("json", A.delivered.request), (c) => {
+      const { owner, rounds } = c.req.valid("json")
+      if (!deps.owners.resolve([], owner)) return c.text(`Unknown owner ${owner}`, 404)
+      if (deps.owners.state(owner).status === "gone") return c.text(`Owner ${owner} is gone`, 409)
+
+      const currentLabel = labelOf(owner)
+      const ownerOffers = offers.get(owner)
+      const pendingByLabel = new Map<string, Set<RoundId>>()
+      for (const roundId of new Set(rounds)) {
+        // A late confirmation still belongs to the offered context until a new offer replaces it.
+        const offer = ownerOffers?.get(roundId)
+        const label = offer?.label ?? currentLabel
+        let pending = pendingByLabel.get(label)
+        if (!pending) {
+          pending = new Set(deps.inbox.pending(owner, label).map((pointer) => pointer.roundId))
+          pendingByLabel.set(label, pending)
+        }
+        if (pending.has(roundId)) {
+          announceRounds(owner, label, [roundId])
+        } else if (offer) {
+          // The submitted turn can claim the round before the mod acknowledges its offer.
+          const round = deps.inbox.round(roundId)
+          if (round?.owner === owner && round.state.stage === "claimed") {
+            announceRounds(owner, label, [roundId])
+          } else {
+            ownerOffers?.delete(roundId)
+          }
+        }
+      }
+      if (ownerOffers?.size === 0) offers.delete(owner)
+      return c.json(Ok.parse({ ok: true }), 200)
     })
     .get(A.state.path, zValidator("query", A.state.request), (c) => {
       const { owner } = c.req.valid("query")
@@ -395,16 +464,28 @@ export function createControlApi(deps: ControlApiDeps) {
         return c.text("--upstream applies only to a dev server target", 400)
       }
       const poolPorts = deps.poolPorts()
+      const input = {
+        target:
+          body.target.kind === "server" ? { ...body.target, extras: body.upstreams } : body.target,
+        projectRoot: body.cwd,
+        poolPorts,
+      }
       let record: PageRecord
       try {
-        record = deps.pages.open({
-          target:
-            body.target.kind === "server"
-              ? { kind: "server", upstream: body.target.upstream, extras: body.upstreams }
-              : { kind: "folder", root: body.target.root },
-          projectRoot: body.cwd,
-          poolPorts,
-        })
+        if (caller.owner) {
+          const page = deps.pages.getByTarget(input)?.page
+          if (
+            page?.pairing &&
+            page.pairing.owner !== caller.owner &&
+            deps.owners.state(page.pairing.owner).status !== "gone"
+          ) {
+            return c.text(
+              `Page ${page.id} is paired with another session. Run iter8 attach ${page.id} to move it.`,
+              409,
+            )
+          }
+        }
+        record = deps.pages.open(input)
       } catch (error) {
         if (error instanceof Error) {
           const code = "code" in error ? error.code : null
@@ -421,14 +502,17 @@ export function createControlApi(deps: ControlApiDeps) {
       const fragment = new URLSearchParams(
         LandingFragment.parse({ m: deps.machineId, p: page.id, t: token }),
       )
-      const file =
-        body.target.kind === "folder" && body.target.file !== null
-          ? encodeURIComponent(body.target.file)
-          : ""
+      let path: string
+      if (body.target.kind === "server") {
+        const { pathname, search, hash } = new URL(body.target.upstream)
+        path = `${pathname}${search}${hash}`
+      } else {
+        path = body.target.file === null ? "/" : `/${encodeURIComponent(body.target.file)}`
+      }
       return c.json(
         OpenResult.parse({
           page,
-          url: `${page.origin}/${file}`,
+          url: `${page.origin}${path}`,
           landingUrl: `${page.origin}${LANDING_PATH}#${fragment}`,
           poolPorts,
         }),

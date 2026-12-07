@@ -47,6 +47,22 @@ test("reopening a normalized target retains its label, token and project across 
   expect<unknown>(pages.open({ ...server(), projectRoot: "/other" }).page.id).toBe("yarrow")
 })
 
+test("looking up a new target does not allocate a page or reserve its label", () => {
+  const { pages } = setup()
+  expect(pages.getByTarget(server())).toBeNull()
+  expect(pages.list()).toEqual([])
+  expect<string>(pages.open(server()).page.id).toBe("larkspur")
+})
+
+test("target lookup matches the stored origin and project without adding upstreams", () => {
+  const { pages } = setup()
+  const first = pages.open(server())
+  const deep = server("http://localhost:5173/checkout?step=2#pay", ["http://localhost:5174"])
+  expect(pages.getByTarget(deep)).toEqual(first)
+  expect(pages.get(first.page.id)).toEqual(first)
+  expect(pages.getByTarget({ ...deep, projectRoot: "/other" })).toBeNull()
+})
+
 test("extras append once in input order and use the next free ports on the same hostname", () => {
   const { pages } = setup()
   const first = pages.open(server("http://localhost:5173", ["http://localhost:5174/path"]))
@@ -165,6 +181,9 @@ test("folder targets resolve symlinks and match only their primary port", async 
   })
   expect(
     pages.open({ target: { kind: "folder", root: alias }, projectRoot: "/project", poolPorts }),
+  ).toEqual(first)
+  expect(
+    pages.getByTarget({ target: { kind: "folder", root: alias }, projectRoot: "/project" }),
   ).toEqual(first)
   expect(first.page.target).toEqual({ kind: "folder", root })
   expect(pages.match("larkspur.localhost", 3990)).toEqual({
