@@ -343,3 +343,17 @@ test('a round still waiting under the old owner is retargeted to the new owner i
   expect(result.reconfirm).toEqual([]);
   expect(enqueue(result.queue, [ownedRound('R5', 'O-next')]).queue.waiting).toEqual(result.queue.waiting);
 });
+
+test('a submitted round re-offered under a new session label is submitted again, not reconfirmed', () => {
+  const labelled = (label: string): Owned => ({ ...ownedRound('R4', 'O-4f2a'), label });
+  const submitted = finishCurrent(startNext(enqueue(emptyQueue as SubmitQueue<Owned>, [labelled('before-clear')]).queue).queue, true);
+
+  const sameLabel = enqueue(submitted, [labelled('before-clear')]);
+  expect(sameLabel.queue.waiting).toEqual([]);
+  expect(sameLabel.reconfirm).toEqual(['R4']);
+
+  const offered = labelled('after-clear');
+  const newLabel = enqueue(submitted, [offered]);
+  expect(newLabel.queue.waiting).toEqual([offered]);
+  expect(newLabel.reconfirm).toEqual([]);
+});

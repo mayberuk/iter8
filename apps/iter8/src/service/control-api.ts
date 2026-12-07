@@ -209,9 +209,19 @@ export function createControlApi(deps: ControlApiDeps) {
   function deliver(
     ownerId: OwnerId,
     label: string,
-    { limit, only }: { limit?: number; only?: "send-now" } = {},
+    {
+      limit,
+      only,
+      skipLeased = false,
+    }: { limit?: number; only?: "send-now"; skipLeased?: boolean } = {},
   ): RoundPointer[] {
-    const pointers = deps.inbox.pending(ownerId, label, only).slice(0, limit)
+    const leasedUntil = offers.get(ownerId)
+    const pointers = deps.inbox
+      .pending(ownerId, label, only)
+      .filter(
+        (pointer) => !skipLeased || (leasedUntil?.get(pointer.roundId)?.expiresAt ?? 0) <= now(),
+      )
+      .slice(0, limit)
     announceRounds(
       ownerId,
       label,
@@ -260,7 +270,10 @@ export function createControlApi(deps: ControlApiDeps) {
     .post("/hook/start", zValidator("json", HookStart), (c) => {
       const registered = deps.owners.register(c.req.valid("json"))
       const ownerId = registered.owner
-      const pointers = deliver(ownerId, registered.process.label, { limit: HOOK_POINTER_CAP })
+      const pointers = deliver(ownerId, registered.process.label, {
+        limit: HOOK_POINTER_CAP,
+        skipLeased: true,
+      })
       pushPairing(ownerId)
       const pairing = deps.owners.pairing(ownerId, registered.generation, listenerOf(ownerId))
       return c.json(HookStartResult.parse({ pairing, pointers }), 200)
@@ -270,7 +283,10 @@ export function createControlApi(deps: ControlApiDeps) {
       const ownerId = deps.owners.byPid(pid)
       if (!ownerId) return c.text(`No owner registered for pid ${pid}`, 404)
       deps.owners.setBusy(ownerId, true)
-      const pointers = deliver(ownerId, labelOf(ownerId), { limit: HOOK_POINTER_CAP })
+      const pointers = deliver(ownerId, labelOf(ownerId), {
+        limit: HOOK_POINTER_CAP,
+        skipLeased: true,
+      })
       pushPairing(ownerId)
       return c.json(HookPointers.parse({ pointers }), 200)
     })
@@ -293,7 +309,7 @@ export function createControlApi(deps: ControlApiDeps) {
       const ready =
         deps.owners.state(ownerId).status === "busy"
           ? []
-          : deliver(ownerId, labelOf(ownerId), { limit: HOOK_POINTER_CAP })
+          : deliver(ownerId, labelOf(ownerId), { limit: HOOK_POINTER_CAP, skipLeased: true })
       if (ready.length) {
         return c.json(HookWaitResult.parse({ outcome: "woken", pointers: ready }), 200)
       }
@@ -309,7 +325,7 @@ export function createControlApi(deps: ControlApiDeps) {
         const pointers =
           deps.owners.state(ownerId).status === "busy"
             ? []
-            : deliver(ownerId, labelOf(ownerId), { limit: HOOK_POINTER_CAP })
+            : deliver(ownerId, labelOf(ownerId), { limit: HOOK_POINTER_CAP, skipLeased: true })
         if (pointers.length) return c.json(HookWaitResult.parse({ outcome, pointers }), 200)
       }
     })
@@ -330,7 +346,7 @@ export function createControlApi(deps: ControlApiDeps) {
       const { pid } = c.req.valid("json")
       const owner = deps.owners.byPid(pid)
       if (!owner) return c.text(`No owner registered for pid ${pid}`, 404)
-      const pointers = deliver(owner, labelOf(owner), { only: "send-now" })
+      const pointers = deliver(owner, labelOf(owner), { only: "send-now", skipLeased: true })
       return c.json(HookPointers.parse({ pointers }), 200)
     })
     .get(A.wait.path, zValidator("query", A.wait.request), async (c) => {
@@ -343,10 +359,15 @@ export function createControlApi(deps: ControlApiDeps) {
         const deliveries: AgentDelivery[] = []
         if (deps.owners.state(owner).status !== "busy") {
           const label = labelOf(owner)
-          const pointers =
-            delivery === "confirm" ? offerRounds(owner, label) : deliver(owner, label)
+          const confirm = delivery === "confirm"
+          const pointers = confirm ? offerRounds(owner, label) : deliver(owner, label)
           for (const pointer of pointers) {
-            deliveries.push({ kind: "round", pointer, text: formatPointer(pointer) })
+            deliveries.push({
+              kind: "round",
+              pointer,
+              text: formatPointer(pointer),
+              ...(confirm && { label }),
+            })
           }
         }
         for (const message of deps.inbox.conversation.takeQueued(owner)) {

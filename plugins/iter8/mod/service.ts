@@ -149,7 +149,8 @@ function parseDelivery(value: unknown): AgentDelivery | null {
     if (!isString(roundId) || !ROUND_ID.test(roundId)) return null;
     if (!isString(pageId) || !PAGE_ID.test(pageId)) return null;
     if (typeof noteCount !== 'number' || !Number.isInteger(noteCount) || noteCount <= 0) return null;
-    return { kind: 'round', pointer: { roundId, pageId, noteCount }, text: value.text };
+    const label = isString(value.label) && value.label !== '' ? { label: value.label } : {};
+    return { kind: 'round', pointer: { roundId, pageId, noteCount }, text: value.text, ...label };
   }
   if (value.kind === 'page-message') {
     const { messageId, pageId } = value;

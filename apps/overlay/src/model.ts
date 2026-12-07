@@ -537,10 +537,16 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
       drafts.value = drafts.value.map((draft) => (draft.id === note.id ? note : draft))
   }
 
-  function noteDeleted(id: NoteId) {
-    const index = draftOrder.value.indexOf(id)
+  /** Captured before a delete request, because the service's removal echo can empty the draft list before the response lands. */
+  function holdForDelete(id: NoteId): { note: Note; index: number } | null {
     const note = drafts.value.find((draft) => draft.id === id)
-    if (index < 0 || !note) return
+    const index = draftOrder.value.indexOf(id)
+    return note && index >= 0 ? { note, index } : null
+  }
+
+  function noteDeleted(id: NoteId, held: { note: Note; index: number } | null = holdForDelete(id)) {
+    if (!held) return
+    const { note, index } = held
     batch(() => {
       drafts.value = drafts.value.filter((draft) => draft.id !== id)
       draftOrder.value = draftOrder.value.filter((noteId) => noteId !== id)
@@ -559,8 +565,11 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   function noteRestored(note: Note, index: number) {
     batch(() => {
-      drafts.value = [...drafts.value, note]
-      const order = [...draftOrder.value]
+      // The service's live echo of the re-create can land before the create response does.
+      drafts.value = drafts.value.some((draft) => draft.id === note.id)
+        ? drafts.value.map((draft) => (draft.id === note.id ? note : draft))
+        : [...drafts.value, note]
+      const order = draftOrder.value.filter((id) => id !== note.id)
       order.splice(Math.min(Math.max(index, 0), order.length), 0, note.id)
       draftOrder.value = order
     })
@@ -996,6 +1005,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
     lastCreatedId,
     noteSaved,
     noteUpdated,
+    holdForDelete,
     noteDeleted,
     takeUndo,
     noteRestored,

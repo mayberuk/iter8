@@ -1,7 +1,7 @@
 export type RoundPointer = { roundId: string; pageId: string; noteCount: number };
 
 export type AgentDelivery =
-  | { kind: 'round'; pointer: RoundPointer; text: string }
+  | { kind: 'round'; pointer: RoundPointer; text: string; label?: string }
   | { kind: 'page-message'; messageId: string; pageId: string; text: string };
 
 const POINTER_LINE =
@@ -34,8 +34,10 @@ export function isWellFormed(delivery: AgentDelivery): boolean {
 type OwnerScoped = { session?: { owner: string } };
 
 function submitKey(delivery: AgentDelivery & OwnerScoped & { kind: 'round' }): string {
+  const { roundId } = delivery.pointer;
   const owner = delivery.session?.owner;
-  return owner === undefined ? delivery.pointer.roundId : `${owner}:${delivery.pointer.roundId}`;
+  if (owner === undefined && delivery.label === undefined) return roundId;
+  return JSON.stringify([owner ?? null, delivery.label ?? null, roundId]);
 }
 
 export type SubmitQueue<T extends AgentDelivery & OwnerScoped = AgentDelivery> = {

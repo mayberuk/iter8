@@ -9,6 +9,7 @@ const parsed = HelloResult.parse(helloJson)
 if (parsed.outcome !== "accepted") throw new Error("HelloResult.json must be accepted")
 const hello = parsed
 
+const PATH = "/pricing"
 const lost: AnchorResolution = { status: "unanchored", reason: "missing" }
 const found: AnchorResolution = { status: "anchored", el: new WeakRef({} as Element) }
 
@@ -24,7 +25,7 @@ function setup() {
       )
     },
   } as unknown as Connection
-  const sync = createDraftStatusSync(model, connection)
+  const sync = createDraftStatusSync(model, connection, () => PATH)
   const draft = model.drafts.value[0]
   if (!draft) throw new Error("hello must carry a draft")
   const run = (resolution: AnchorResolution) =>
@@ -102,13 +103,79 @@ describe("draft anchor status sync", () => {
 
   test("only drafts are synced", () => {
     const { model, calls, draft } = setup()
-    const sync = createDraftStatusSync(model, {
-      setDraftAnchor: (note: Note, status: AnchorStatus) => {
-        calls.push({ note, status })
-        return Promise.resolve()
-      },
-    } as unknown as Connection)
+    const sync = createDraftStatusSync(
+      model,
+      {
+        setDraftAnchor: (note: Note, status: AnchorStatus) => {
+          calls.push({ note, status })
+          return Promise.resolve()
+        },
+      } as unknown as Connection,
+      () => PATH,
+    )
     sync([{ note: draft, kind: "sent" }], new Map([[draft.id, lost]]))
     expect(calls).toEqual([])
+  })
+})
+
+describe("draft anchor sync across overlays on different paths", () => {
+  const onOtherPath = (note: Note): Note => ({
+    ...note,
+    capture: note.capture && { ...note.capture, url: "http://larkspur.localhost:3990/checkout" },
+  })
+
+  test("a draft captured on another path is not re-anchored", () => {
+    const { model, calls, draft } = setup()
+    const sync = createDraftStatusSync(
+      model,
+      {
+        setDraftAnchor: (note: Note, status: AnchorStatus) => {
+          calls.push({ note, status })
+          return Promise.resolve()
+        },
+      } as unknown as Connection,
+      () => "/",
+    )
+    sync([{ note: draft, kind: "draft" }], new Map([[draft.id, lost]]))
+    expect(calls).toEqual([])
+  })
+
+  test("two overlays that receive each other's anchor-only updates settle", async () => {
+    const stored: Note = { ...onOtherPath(setup().draft), anchorStatus: "moved" }
+    const writes: { path: string; status: AnchorStatus }[] = []
+    const side = (path: string, found: boolean) => {
+      const model = createOverlayModel({ hello, now: () => 0 })
+      model.applyServerMessage({ type: "draft", note: stored })
+      const peers: (typeof model)[] = []
+      const connection = {
+        setDraftAnchor(note: Note, status: AnchorStatus) {
+          writes.push({ path, status })
+          const updated = { ...note, anchorStatus: status }
+          for (const peer of [model, ...peers])
+            peer.applyServerMessage({ type: "draft", note: updated })
+          return Promise.resolve()
+        },
+      } as unknown as Connection
+      const sync = createDraftStatusSync(model, connection, () => path)
+      const pass = () => {
+        const sources = model.drafts.value.map((note) => ({ note, kind: "draft" as const }))
+        sync(sources, new Map(sources.map(({ note }) => [note.id, found ? anchoredHere : lost])))
+      }
+      return { model, peers, pass }
+    }
+    const anchoredHere: AnchorResolution = { status: "anchored", el: new WeakRef({} as Element) }
+    const browser = side("/checkout", true)
+    const preview = side("/", false)
+    browser.peers.push(preview.model)
+    preview.peers.push(browser.model)
+    for (let round = 0; round < 6; round += 1) {
+      browser.pass()
+      preview.pass()
+      await flush()
+    }
+    expect(writes).toEqual([{ path: "/checkout", status: "anchored" }])
+    expect(preview.model.drafts.value[0]?.anchorStatus).toBe(
+      browser.model.drafts.value[0]?.anchorStatus,
+    )
   })
 })

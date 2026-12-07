@@ -2388,8 +2388,9 @@ describe("agent round delivery confirmation", () => {
   }
 
   const cancelled = { outcome: "cancelled" }
-  const deliveryFor = (round: Round) => ({
+  const deliveryFor = (round: Round, label: string | null = "offer-context") => ({
     kind: "round",
+    ...(label && { label }),
     pointer: { roundId: round.id, pageId: round.pageId, noteCount: 1 },
     text: `Review round ${round.id} from ${round.pageId} · 1 note — run \`iter8 show ${round.id}\``,
   })
@@ -2507,7 +2508,10 @@ describe("agent round delivery confirmation", () => {
       if (elapsed === 1) expect(await t.poll()).toEqual(cancelled)
       expect((await t.confirm([round.id])).status).toBe(200)
       expect(t.announcements()).toEqual([{ round_id: round.id, label: "offer-context" }])
-      expect(await t.poll()).toEqual(offer)
+      expect(await t.poll()).toEqual({
+        outcome: "deliver",
+        deliveries: [deliveryFor(round, "new-context")],
+      })
       expect((await t.confirm([round.id])).status).toBe(200)
       expect(t.announcements()).toEqual([
         { round_id: round.id, label: "new-context" },
@@ -2548,9 +2552,11 @@ describe("agent round delivery confirmation", () => {
   test("legacy waits announce at hand-out even when a confirm lease exists", async () => {
     const t = await deliverySetup()
     const round = t.sendRound(t.page.id, "Review using either mode")
-    const delivery = { outcome: "deliver", deliveries: [deliveryFor(round)] }
-    expect(await t.poll()).toEqual(delivery)
-    expect(await t.poll("")).toEqual(delivery)
+    expect(await t.poll()).toEqual({ outcome: "deliver", deliveries: [deliveryFor(round)] })
+    expect(await t.poll("")).toEqual({
+      outcome: "deliver",
+      deliveries: [deliveryFor(round, null)],
+    })
     expect(t.announcements()).toEqual([{ round_id: round.id, label: "offer-context" }])
     expect(t.roundEvents().map((event) => [event.round.id, event.round.state.stage])).toEqual([
       [round.id, "announced"],
@@ -2558,6 +2564,35 @@ describe("agent round delivery confirmation", () => {
     expect((await t.confirm([round.id])).status).toBe(200)
     expect(t.roundEvents()).toHaveLength(1)
     expect(await t.poll("")).toEqual(cancelled)
+  })
+
+  test("hook routes leave a leased round to the confirm wait, and take it again once the lease lapses", async () => {
+    const t = await deliverySetup()
+    const first = t.sendRound(t.page.id, "Ordinary")
+    const second = t.sendRound(t.page.id, "Urgent")
+    t.inbox.sendNow(t.page.id, second.id)
+    expect(await t.poll()).toEqual({
+      outcome: "deliver",
+      deliveries: [deliveryFor(first), deliveryFor(second)],
+    })
+    const { pid } = t.session
+    const tool = async () => (await (await t.post("/hook/tool", { pid })).json()).pointers
+    const prompt = async () => (await (await t.post("/hook/prompt", { pid })).json()).pointers
+    expect(await tool()).toEqual([])
+    expect(await prompt()).toEqual([])
+    expect(t.announcements()).toEqual([])
+    expect(t.roundEvents()).toEqual([])
+
+    expect((await t.confirm([first.id])).status).toBe(200)
+    expect(await tool()).toEqual([])
+    expect(t.announcements()).toEqual([{ round_id: first.id, label: "offer-context" }])
+
+    t.advance(60_001)
+    expect(await tool()).toEqual([{ roundId: second.id, pageId: t.page.id, noteCount: 1 }])
+    expect(t.announcements()).toEqual([
+      { round_id: first.id, label: "offer-context" },
+      { round_id: second.id, label: "offer-context" },
+    ])
   })
 
   test("unknown and gone owners get the same refusal from confirmation and wait", async () => {

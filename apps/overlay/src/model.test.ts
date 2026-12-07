@@ -719,6 +719,31 @@ describe("draft edits", () => {
     expect(m.draftOrder.value).toEqual(["N14", "N43", "N42"].map((id) => NoteId.parse(id)))
   })
 
+  test("the overlay's own delete still offers its undo when the removal echo landed before the response", () => {
+    const m = model()
+    m.noteSaved(draft(41))
+    m.noteSaved(draft(42))
+    const held = m.holdForDelete(NoteId.parse("N41"))
+    m.applyServerMessage({ type: "draft-removed", noteId: NoteId.parse("N41") })
+    expect(m.toasts.value).toEqual([])
+    m.noteDeleted(NoteId.parse("N41"), held)
+    expect(m.draftOrder.value).toEqual([NoteId.parse("N14"), NoteId.parse("N42")])
+    expect(m.toasts.value.at(-1)).toMatchObject({ text: "Note 2 deleted", action: "undo" })
+    expect(m.takeUndo()).toMatchObject({ index: 1, note: { id: "N41" } })
+  })
+
+  test("restoring a note whose create echo already arrived keeps one copy, in its original place", () => {
+    const m = model()
+    m.noteSaved(draft(41))
+    m.noteSaved(draft(42))
+    m.noteDeleted(NoteId.parse("N41"))
+    const taken = m.takeUndo()
+    m.applyServerMessage({ type: "draft", note: draft(43) })
+    m.noteRestored(draft(43), taken?.index ?? 0)
+    expect(m.draftOrder.value).toEqual(["N14", "N43", "N42"].map((id) => NoteId.parse(id)))
+    expect(m.drafts.value.filter((n) => n.id === "N43")).toHaveLength(1)
+  })
+
   test("moving a note carries the focus with it", () => {
     const m = model()
     m.noteSaved(draft(41))

@@ -18,7 +18,13 @@ export const AgentWaitQuery = z.object({
 export type AgentWaitQuery = z.infer<typeof AgentWaitQuery>
 
 export const AgentDelivery = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("round"), pointer: RoundPointer, text: z.string().min(1) }),
+  z.object({
+    kind: z.literal("round"),
+    pointer: RoundPointer,
+    text: z.string().min(1),
+    /** The session label a confirm wait offers the round under; a legacy wait omits it. */
+    label: z.string().min(1).optional(),
+  }),
   z.object({
     kind: z.literal("page-message"),
     messageId: MessageId,

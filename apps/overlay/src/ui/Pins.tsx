@@ -163,17 +163,32 @@ function lostReason(model: OverlayModel, source: Source): "missing" | "ambiguous
   return resolution && resolution.status !== "anchored" ? resolution.reason : undefined
 }
 
+/**
+ * A draft is judged only on the path it was captured on: its element is absent elsewhere, so a
+ * second overlay on another path would write "moved" and the two would overwrite each other forever.
+ */
+export function onDraftPath(note: Note, pathname: string): boolean {
+  const url = note.capture?.url
+  return url === undefined || new URL(url).pathname === pathname
+}
+
 /** Tells the service a draft's anchor moved or came back, without carrying the cached comment. */
-export function createDraftStatusSync(model: OverlayModel, connection: Connection) {
+export function createDraftStatusSync(
+  model: OverlayModel,
+  connection: Connection,
+  pathname: () => string = () => location.pathname,
+) {
   const syncing = new Set<NoteId>()
   return (
     sources: readonly Pick<Source, "note" | "kind">[],
     resolved: ReadonlyMap<NoteId, AnchorResolution>,
   ) => {
     const editing = model.composer.peek()?.editing
+    const path = pathname()
     for (const { note, kind } of sources) {
       const resolution = resolved.get(note.id)
       if (kind !== "draft" || !resolution || note.id === editing) continue
+      if (!onDraftPath(note, path)) continue
       const wanted = resolution.status === "anchored" ? "anchored" : "moved"
       if (note.anchorStatus === wanted || syncing.has(note.id)) continue
       syncing.add(note.id)
@@ -327,6 +342,7 @@ export function Pins(): JSX.Element | null {
       const nextFrames = new Map<string, Frame>()
       let handled = 0
       for (const source of sources) {
+        if (source.kind === "draft" && !onDraftPath(source.note, location.pathname)) continue
         const anchors = anchorsOf(source.note)
         if (anchors.length === 0) continue
         const results = anchors.map((anchor) => resolveAnchor(anchor))

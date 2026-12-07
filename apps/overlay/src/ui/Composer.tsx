@@ -195,9 +195,10 @@ export function Composer({
 
   async function remove() {
     if (!editing) return
+    const held = model.holdForDelete(editing)
     try {
       await connection.deleteDraft(editing)
-      model.noteDeleted(editing)
+      model.noteDeleted(editing, held)
       model.setMode("idle")
     } catch {
       model.pushToast("Couldn't delete the note — try again", { tone: "failed" })

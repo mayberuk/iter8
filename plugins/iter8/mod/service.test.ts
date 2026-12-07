@@ -234,6 +234,14 @@ test('parseWaitResult keeps only the valid deliveries of a mixed body, in order'
   });
 });
 
+test('parseWaitResult keeps the offered session label of a round and ignores an unusable one', () => {
+  const labelled = { ...ROUND_DELIVERY, label: 'after-clear' };
+  expect(parseWaitResult({ outcome: 'deliver', deliveries: [labelled, { ...ROUND_DELIVERY, label: 7 }, { ...ROUND_DELIVERY, label: '' }] })).toEqual({
+    kind: 'deliver',
+    deliveries: [labelled, ROUND_DELIVERY, ROUND_DELIVERY],
+  });
+});
+
 test('parseWaitResult turns a deliver with nothing valid into a timeout', () => {
   expect(parseWaitResult({ outcome: 'deliver', deliveries: [{ kind: 'reaction' }, null] })).toEqual({ kind: 'timeout' });
   expect(parseWaitResult({ outcome: 'deliver', deliveries: [] })).toEqual({ kind: 'timeout' });

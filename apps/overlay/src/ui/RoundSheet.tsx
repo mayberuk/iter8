@@ -209,9 +209,10 @@ function DraftRow(props: {
   const classes = ["note", note.intent, focused ? "focus" : "", drag.over === index ? "over" : ""]
 
   async function remove() {
+    const held = model.holdForDelete(note.id)
     try {
       await connection.deleteDraft(note.id)
-      model.noteDeleted(note.id)
+      model.noteDeleted(note.id, held)
     } catch {
       model.pushToast("Couldn't delete the note — try again", { tone: "failed" })
     }
