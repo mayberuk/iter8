@@ -12,8 +12,9 @@ STARTED=$SECONDS
 
 # 5 is iter8's service-unavailable exit, routine once these hooks no longer start the service.
 log_outcome() {
+  [ "$1" -ne 5 ] || return 0
   local elapsed=$((SECONDS - STARTED)) reason=''
-  if [ "$elapsed" -ge 2 ] || { [ "$1" -ne 0 ] && [ "$1" -ne 5 ]; }; then
+  if [ "$elapsed" -ge 2 ] || [ "$1" -ne 0 ]; then
     [ -z "${2:-}" ] || IFS= read -r reason <<< "$2" || :
     reason="${reason:0:200}"
     iter8_log "$EVENT" "exit=$1 seconds=$elapsed${reason:+ reason=$reason}"
@@ -71,6 +72,20 @@ case "$EVENT" in
           INSTALL_NOTICE="iter8 is not installed: $REASON"
         else
           REASON="$(first_line "$OUTPUT.err")"
+          # The CLI can print a service response verbatim, including note text.
+          case "$CODE:$REASON" in
+            *:'Service unavailable'|*:'Internal Server Error'|*:'--pid requires a positive integer') ;;
+            5:'Cannot reach iter8 service: '*) REASON='Cannot reach iter8 service' ;;
+            5:'Lost iter8 control connection: '*) REASON='Lost iter8 control connection' ;;
+            1:'Invalid round pointer: '*) REASON='Invalid round pointer' ;;
+            69:"iter8: pinned binary is missing at $DATA/releases/v"*'/iter8 (ITER8_NO_INSTALL=1)')
+              VERSION="${REASON#"iter8: pinned binary is missing at $DATA/releases/v"}"
+              VERSION="${VERSION%'/iter8 (ITER8_NO_INSTALL=1)'}"
+              [[ "$VERSION" =~ $ITER8_SEMVER ]] || REASON=''
+              ;;
+            78:'iter8: no iter8 release is pinned yet — run scripts/pin-release.sh <version>') ;;
+            *) REASON='' ;;
+          esac
         fi
         case "$REASON" in
           *"$LABEL"*|*'Review round '*) REASON='' ;;
