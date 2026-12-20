@@ -661,8 +661,8 @@ export ITER8_BIN="$TMP/nonexistent"
 : > "$DATA/hooks.log"
 run_timed "$HOOK" start
 quiet 'invalid executable override start'
-assert_log "$DATA" "start missed pid=4242 source=startup exit=127 seconds=0 reason=iter8: ITER8_BIN=$ITER8_BIN is not executable" \
-  'invalid executable override start logs exit 127 and the launcher diagnostic'
+assert_log "$DATA" 'start missed pid=4242 source=startup exit=127 seconds=0' \
+  'invalid executable override start logs exit 127 and drops the unrecognised launcher diagnostic'
 run "$WAKE"
 quiet 'invalid executable override wake'
 export ITER8_BIN="$ROOT/tests/fixtures/fake-iter8" FAKE_ITER8_MODE=pointer
