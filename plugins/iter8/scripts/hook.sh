@@ -12,9 +12,8 @@ STARTED=$SECONDS
 
 # 5 is iter8's service-unavailable exit, routine once these hooks no longer start the service.
 log_outcome() {
-  [ "$1" -ne 5 ] || return 0
   local elapsed=$((SECONDS - STARTED)) reason=''
-  if [ "$elapsed" -ge 2 ] || [ "$1" -ne 0 ]; then
+  if [ "$elapsed" -ge 2 ] || { [ "$1" -ne 0 ] && [ "$1" -ne 5 ]; }; then
     [ -z "${2:-}" ] || IFS= read -r reason <<< "$2" || :
     reason="${reason:0:200}"
     iter8_log "$EVENT" "exit=$1 seconds=$elapsed${reason:+ reason=$reason}"
