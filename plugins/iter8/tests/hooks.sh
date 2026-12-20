@@ -147,13 +147,12 @@ for CODE in 1 5; do
   quiet "start exit $CODE without a diagnostic"
   assert_log "$DATA" "start missed pid=4242 source=clear exit=$CODE seconds=0" "start exit $CODE logs its outcome without a reason"
 done
-REASON_LIMIT="$(printf '%0200d' 0)"
 : > "$DATA/hooks.log"
 run_timed env ITER8_BIN="$START_WITH_DIAGNOSTIC" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE=1 \
-  FAKE_ITER8_TEXT="${REASON_LIMIT}x" "$HOOK" start
+  FAKE_ITER8_TEXT="$(printf '%0201d' 0)" "$HOOK" start
 quiet 'start with a long unterminated diagnostic'
 assert_eq "$CALLS" "$START_CALL" 'long diagnostic start passes exact argv'
-assert_log "$DATA" "start missed pid=4242 source=clear exit=1 seconds=0 reason=$REASON_LIMIT" 'start caps its diagnostic at 200 characters'
+assert_log "$DATA" 'start missed pid=4242 source=clear exit=1 seconds=0' 'start omits an unrecognised diagnostic'
 for LABEL_SOURCE in environment JSON; do
   : > "$DATA/hooks.log"
   case "$LABEL_SOURCE" in
@@ -496,6 +495,11 @@ if [ ! -e "$INSTALLED" ]; then pass 'start leaves the first installation to wake
 MISSING_RELEASE="iter8: pinned binary is missing at $INSTALLED (ITER8_NO_INSTALL=1)"
 MISSING_RELEASE_RECORD="start missed pid=4242 source=clear exit=69 seconds=0 reason=${MISSING_RELEASE:0:200}"
 assert_log "$ITER8_PLUGIN_DATA" "$MISSING_RELEASE_RECORD" 'first start logs the launcher diagnostic before any install error exists'
+LONG_DATA="$FIRST_INSTALL/$(printf '%0200d' 0)"
+run_timed env ITER8_PLUGIN_DATA="$LONG_DATA" "$PLUGIN/scripts/hook.sh" start
+quiet 'start with a long launcher diagnostic'
+LONG_MISSING_RELEASE="iter8: pinned binary is missing at $LONG_DATA/releases/v9.9.9/iter8 (ITER8_NO_INSTALL=1)"
+assert_log "$LONG_DATA" "start missed pid=4242 source=clear exit=69 seconds=0 reason=${LONG_MISSING_RELEASE:0:200}" 'start caps the missing-release diagnostic at 200 characters'
 printf '%s\n' 'unreadable installer diagnostic' > "$ITER8_PLUGIN_DATA/install-error"
 chmod 000 "$ITER8_PLUGIN_DATA/install-error"
 if [ -r "$ITER8_PLUGIN_DATA/install-error" ]; then
@@ -521,7 +525,7 @@ assert_eq "$CALLS" '' 'start after failed download never executes the release bi
 assert_log "$ITER8_PLUGIN_DATA" "start missed pid=4242 source=clear exit=69 seconds=0 reason=$INSTALL_REASON" 'start exit 69 prefers the saved installer diagnostic'
 mv "$PLUGIN/release.json" "$FIRST_INSTALL/release.json"
 : > "$ITER8_PLUGIN_DATA/hooks.log"
-LONG_INSTALL_REASON="Installation failed: ${REASON_LIMIT}x"
+LONG_INSTALL_REASON="Installation failed: $(printf '%0200dx' 0)"
 printf '%s\n%s\n' "$LONG_INSTALL_REASON" 'second line must stay private' > "$ITER8_PLUGIN_DATA/install-error"
 run_timed "$PLUGIN/scripts/hook.sh" start
 assert_eq "$RC" 0 'start without a release pin exits 0'
@@ -666,6 +670,10 @@ for EVENT_NAME in prompt tool stop; do
   run_timed env HOOK_TEST_ELAPSED=2 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" \
     FAKE_ITER8_MODE=silent "$HOOK" "$EVENT_NAME"
   assert_log "$DATA" "$EVENT_NAME exit=0 seconds=2" "a slow $EVENT_NAME hook logs its duration"
+  run_timed env HOOK_TEST_ELAPSED=2 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" \
+    FAKE_ITER8_MODE=fail FAKE_ITER8_CODE=5 "$HOOK" "$EVENT_NAME"
+  assert_log "$DATA" "$EVENT_NAME exit=0 seconds=2"$'\n'"$EVENT_NAME exit=5 seconds=2 reason=$POINTER_ONE" \
+    "a $EVENT_NAME hook finding no service at 2 seconds logs its exit and duration"
 done
 unset FAKE_ITER8_MODE FAKE_ITER8_CODE FAKE_ITER8_SLEEP
 printf '\niter8 hooks: %s passed, %s failed\n' "$PASS" "$FAIL"
