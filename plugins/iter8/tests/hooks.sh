@@ -52,7 +52,7 @@ normal_ancestry() {
 cat > "$TMP/hook-clock" <<'EOF'
 # Unsetting SECONDS turns it into a regular variable that cannot tick during a test.
 unset SECONDS
-SECONDS="${HOOK_TEST_SECONDS:-0}"
+SECONDS=0
 if [ -n "${HOOK_TEST_ELAPSED:-}" ] && [ -z "${HOOK_TEST_CLOCK_PID:-}" ]; then
   trap 'SECONDS=$HOOK_TEST_ELAPSED' USR1
   export HOOK_TEST_CLOCK_PID=$$
@@ -137,15 +137,29 @@ for CODE in 5 1; do
     MAPPED=clear
     EXPECTED_CALL="$START_CALL"
   fi
-  run_timed env HOOK_TEST_SECONDS=12 ITER8_BIN="$START_WITH_DIAGNOSTIC" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE="$CODE" \
+  run_timed env HOOK_TEST_ELAPSED=12 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$START_WITH_DIAGNOSTIC" \
+    START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE="$CODE" \
     FAKE_ITER8_TEXT=$'Service unavailable\nsecret note content' "$HOOK" start
   quiet "start with diagnostic exit $CODE"
   assert_eq "$CALLS" "$EXPECTED_CALL" "start exit $CODE passes exact argv"
   EXPECTED_LOG+=$'\n'"start missed pid=4242 source=$MAPPED exit=$CODE seconds=12 reason=Service unavailable"
-  assert_log "$DATA" "$EXPECTED_LOG" "start exit $CODE appends its first diagnostic line despite a stale installer error"
+  assert_log "$DATA" "$EXPECTED_LOG" "start exit $CODE logs elapsed seconds and its first diagnostic line despite a stale installer error"
 done
 unlink "$DATA/install-error"
 INPUT='{"session_id":"json label","source":"clear","hook_event_name":"SessionStart","reason":"clear"}'
+while IFS='|' read -r NAME CODE DIAGNOSTIC REASON; do
+  : > "$DATA/hooks.log"
+  run_timed env ITER8_BIN="$START_WITH_DIAGNOSTIC" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE="$CODE" \
+    FAKE_ITER8_TEXT="$DIAGNOSTIC" "$HOOK" start
+  quiet "$NAME"
+  assert_log "$DATA" "start missed pid=4242 source=clear exit=$CODE seconds=0${REASON:+ reason=$REASON}" \
+    "$NAME logs only the safe reason, if any"
+done <<'EOF'
+start with failed service connection|5|Cannot reach iter8 service: Connection refused|Cannot reach iter8 service
+start with lost control connection|5|Lost iter8 control connection: Control socket disconnected|Lost iter8 control connection
+start with invalid round pointer|1|Invalid round pointer: Expected a positive integer|Invalid round pointer
+start with short note as its only diagnostic|5|Move this button.|
+EOF
 for CODE in 1 5; do
   : > "$DATA/hooks.log"
   run_timed env ITER8_BIN="$START_WITH_DIAGNOSTIC" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE="$CODE" \
@@ -461,11 +475,11 @@ assert_log "$DATA" '' 'existing owner needs no registration log'
 new_owner_case
 normal_ancestry 42429
 INPUT='{"session_id":"json label","source":"fork","hook_event_name":"SessionStart"}'
-run_timed env HOOK_TEST_SECONDS=10 "$WAKE"
+run_timed env HOOK_TEST_ELAPSED=10 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" "$WAKE"
 quiet 'wake registration from fork'
 FORK_WAIT_CALL="${WAIT_CALL/4242/42429}"
 assert_eq "$CALLS" "$FORK_WAIT_CALL"$'\n'$'hook\tstart\t--pid\t42429\t--label\tsession env label\t--source\tresume\t--agent\tclaude\tITER8_NO_INSTALL=1'$'\n'"$FORK_WAIT_CALL" 'wake maps fork to resume when registering'
-assert_log "$DATA" $'wake owner missing at SessionStart; registering pid=42429 seconds=10\nwake registered pid=42429 source=resume' 'wake logs the full pid, mapped fork source and exact elapsed time'
+assert_log "$DATA" $'wake owner missing at SessionStart; registering pid=42429 seconds=10\nwake registered pid=42429 source=resume' 'wake logs elapsed seconds from the first wait and registers with the full pid and mapped fork source'
 normal_ancestry
 unset FAKE_ITER8_REGISTERED FAKE_ITER8_START
 
@@ -517,6 +531,14 @@ else
   assert_log "$ITER8_PLUGIN_DATA" "$MISSING_RELEASE_RECORD"$'\n'"$MISSING_RELEASE_RECORD" 'start falls back to the launcher diagnostic when the saved error is unreadable'
 fi
 unlink "$ITER8_PLUGIN_DATA/install-error"
+: > "$ITER8_PLUGIN_DATA/install-error"
+: > "$ITER8_PLUGIN_DATA/hooks.log"
+run_timed "$PLUGIN/scripts/hook.sh" start
+assert_eq "$RC" 0 'start with a readable empty install-error exits 0'
+assert_stdout $'iter8 is not installed: \n' 'start with a readable empty install-error preserves the stdout notice'
+assert_eq "$ERR" '' 'start with a readable empty install-error suppresses launcher stderr'
+assert_log "$ITER8_PLUGIN_DATA" 'start missed pid=4242 source=clear exit=69 seconds=0' 'start with a readable empty install-error logs the miss without a reason'
+unlink "$ITER8_PLUGIN_DATA/install-error"
 run env FAKE_DOWNLOAD=fail "$PLUGIN/scripts/wake.sh"
 quiet 'wake after a failed first download'
 assert_eq "$CALLS" '' 'failed download never executes the release binary'
@@ -529,6 +551,24 @@ assert_stdout "iter8 is not installed: $INSTALL_REASON"$'\n' 'start after failed
 assert_eq "$ERR" '' 'start after failed download suppresses launcher stderr'
 assert_eq "$CALLS" '' 'start after failed download never executes the release binary'
 assert_log "$ITER8_PLUGIN_DATA" "start missed pid=4242 source=clear exit=69 seconds=0 reason=$INSTALL_REASON" 'start exit 69 prefers the saved installer diagnostic'
+assert_installer_log_privacy() {
+  local code="$1" detail diagnostic name
+  for detail in 'session label' 'round pointer'; do
+    case "$detail" in
+      'session label') diagnostic="Installation failed for $CLAUDE_CODE_SESSION_ID" ;;
+      'round pointer') diagnostic="Installation failed: $POINTER_ONE" ;;
+    esac
+    name="start exit $code with $detail on the first install-error line"
+    printf '%s\n%s\n' "$diagnostic" 'second line must stay private' > "$ITER8_PLUGIN_DATA/install-error"
+    : > "$ITER8_PLUGIN_DATA/hooks.log"
+    run_timed "$PLUGIN/scripts/hook.sh" start
+    assert_eq "$RC" 0 "$name exits 0"
+    assert_stdout "iter8 is not installed: $diagnostic"$'\n' "$name preserves the stdout notice"
+    assert_eq "$ERR" '' "$name suppresses launcher stderr"
+    assert_log "$ITER8_PLUGIN_DATA" "start missed pid=4242 source=clear exit=$code seconds=0" "$name omits the saved reason from the log"
+  done
+}
+assert_installer_log_privacy 69
 mv "$PLUGIN/release.json" "$FIRST_INSTALL/release.json"
 : > "$ITER8_PLUGIN_DATA/hooks.log"
 LONG_INSTALL_REASON="Installation failed: $(printf '%0200dx' 0)"
@@ -543,6 +583,8 @@ run_timed env ITER8_PLUGIN_DATA="$FIRST_INSTALL/unpinned-data" "$PLUGIN/scripts/
 quiet 'start without a release pin or saved diagnostic'
 assert_eq "$CALLS" '' 'start without a release pin or saved diagnostic never executes the release binary'
 assert_log "$FIRST_INSTALL/unpinned-data" 'start missed pid=4242 source=clear exit=78 seconds=0 reason=iter8: no iter8 release is pinned yet — run scripts/pin-release.sh <version>' 'start exit 78 falls back to the launcher diagnostic'
+assert_installer_log_privacy 78
+printf '%s\n' "$INSTALL_REASON" > "$ITER8_PLUGIN_DATA/install-error"
 mv "$FIRST_INSTALL/release.json" "$PLUGIN/release.json"
 run "$PLUGIN/scripts/wake.sh"
 quiet 'wake after the first uninstalled start'
@@ -616,8 +658,11 @@ unlink "$DATA/install-error"
 run "$HOOK" start
 quiet 'launcher exit 69 without saved error'
 export ITER8_BIN="$TMP/nonexistent"
-run "$HOOK" start
+: > "$DATA/hooks.log"
+run_timed "$HOOK" start
 quiet 'invalid executable override start'
+assert_log "$DATA" "start missed pid=4242 source=startup exit=127 seconds=0 reason=iter8: ITER8_BIN=$ITER8_BIN is not executable" \
+  'invalid executable override start logs exit 127 and the launcher diagnostic'
 run "$WAKE"
 quiet 'invalid executable override wake'
 export ITER8_BIN="$ROOT/tests/fixtures/fake-iter8" FAKE_ITER8_MODE=pointer
