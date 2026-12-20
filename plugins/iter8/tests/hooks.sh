@@ -46,8 +46,18 @@ Review round R3 from larkspur · 2 notes — run `iter8 show R3`
 Review round R4 from larkspur · 2 notes — run `iter8 show R4`
 Review round R5 from larkspur · 2 notes — run `iter8 show R5`'
 normal_ancestry() {
-  printf '%s\n' "$$ 4101 /bin/-bash" '4101 4242 /bin/sh' '4242 1 node' > "$FAKE_PS_TABLE"
+  local pid="${1:-4242}"
+  printf '%s\n' "$$ 4101 /bin/-bash" "4101 $pid /bin/sh" "$pid 1 node" > "$FAKE_PS_TABLE"
 }
+cat > "$TMP/hook-clock" <<'EOF'
+# Unsetting SECONDS turns it into a regular variable that cannot tick during a test.
+unset SECONDS
+SECONDS="${HOOK_TEST_SECONDS:-0}"
+if [ -n "${HOOK_TEST_ELAPSED:-}" ] && [ -z "${HOOK_TEST_CLOCK_PID:-}" ]; then
+  trap 'SECONDS=$HOOK_TEST_ELAPSED' USR1
+  export HOOK_TEST_CLOCK_PID=$$
+fi
+EOF
 run() {
   : > "$FAKE_ITER8_LOG"
   printf '%s' "$INPUT" | env PATH="$TEST_PATH" "$@" > "$TMP/stdout" 2> "$TMP/stderr"
@@ -56,15 +66,29 @@ run() {
   ERR="$(<"$TMP/stderr")"
   CALLS="$(<"$FAKE_ITER8_LOG")"
 }
+run_timed() {
+  run env BASH_ENV="$TMP/hook-clock" "$@"
+}
+assert_stdout() {
+  if cmp -s "$TMP/stdout" <(printf '%s' "$1"); then
+    pass "$2"
+  else
+    fail "$2 (stdout differs byte for byte)"
+  fi
+}
 quiet() {
   assert_eq "$RC" 0 "$1 exits 0"
-  assert_eq "$OUT" '' "$1 stdout is empty"
+  assert_stdout '' "$1 stdout is empty"
   assert_eq "$ERR" '' "$1 stderr is empty"
 }
-log_messages() {
-  local seconds="${2:-[0-9]+}"
-  [ -f "$1/hooks.log" ] || return 0
-  sed -E "s/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z //; s/ seconds=$seconds( |\$)/ seconds=<n>\1/" "$1/hooks.log"
+assert_log() {
+  local log="$1/hooks.log" difference
+  if difference="$(diff -u <(if [ -n "$2" ]; then printf '%s\n' "$2"; fi) \
+    <(if [ -f "$log" ]; then sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z //' "$log"; fi))"; then
+    pass "$3"
+  else
+    fail "$3"$'\n'"$difference"
+  fi
 }
 await_end() {
   local attempt
@@ -80,56 +104,87 @@ await_end() {
 printf '%s\n' 'iter8 hook and wake tests'
 normal_ancestry
 export FAKE_ITER8_MODE=pointer
-run "$HOOK" start
+run_timed "$HOOK" start
 assert_eq "$RC" 0 'start exits 0'
 START_CALL=$'hook\tstart\t--pid\t4242\t--label\tsession env label\t--source\tclear\t--agent\tclaude\tITER8_NO_INSTALL=1'
 assert_eq "$CALLS" "$START_CALL" 'start preserves flags, label and first non-shell pid'
-assert_eq "$OUT" "$POINTERS" 'start relays exactly stdout pointers'
+assert_stdout "$POINTERS"$'\n' 'start relays exactly stdout pointers'
 assert_eq "$ERR" '' 'start stderr is empty'
-assert_eq "$(log_messages "$DATA")" 'start registered pid=4242 source=clear exit=0 seconds=<n>' 'fast start logs exactly one registration without labels or pointers'
+FIRST_REGISTRATION='start registered pid=4242 source=clear exit=0 seconds=0'
+assert_log "$DATA" "$FIRST_REGISTRATION" 'fast start logs exactly one registration without labels or pointers'
 
-cat > "$TMP/start-diagnostic" <<'EOF'
+START_WITH_DIAGNOSTIC="$TMP/start-diagnostic"
+cat > "$START_WITH_DIAGNOSTIC" <<'EOF'
 #!/usr/bin/env bash
 FAKE_ITER8_MODE=raw "$START_TEST_ITER8" "$@" >&2 || exit "$?"
 exit "$FAKE_ITER8_CODE"
 EOF
-chmod +x "$TMP/start-diagnostic"
+chmod +x "$START_WITH_DIAGNOSTIC"
+printf '%s\n' 'stale installer error' > "$DATA/install-error"
+EXPECTED_LOG="$FIRST_REGISTRATION"
 for CODE in 5 1; do
-  : > "$DATA/hooks.log"
-  run env ITER8_BIN="$TMP/start-diagnostic" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE="$CODE" \
+  if [ "$CODE" -eq 1 ]; then
+    INPUT='{"session_id":"json label","source":"fork","hook_event_name":"SessionStart"}'
+    MAPPED=resume
+    EXPECTED_CALL="${START_CALL/$'\tclear\t'/$'\tresume\t'}"
+  else
+    MAPPED=clear
+    EXPECTED_CALL="$START_CALL"
+  fi
+  run_timed env HOOK_TEST_SECONDS=12 ITER8_BIN="$START_WITH_DIAGNOSTIC" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE="$CODE" \
     FAKE_ITER8_TEXT=$'Service unavailable\nsecret note content' "$HOOK" start
   quiet "start with diagnostic exit $CODE"
-  assert_eq "$CALLS" "$START_CALL" "start exit $CODE passes exact argv"
-  assert_eq "$(log_messages "$DATA")" "start missed pid=4242 source=clear exit=$CODE seconds=<n> reason=Service unavailable" "start exit $CODE logs exactly the first diagnostic line"
+  assert_eq "$CALLS" "$EXPECTED_CALL" "start exit $CODE passes exact argv"
+  EXPECTED_LOG+=$'\n'"start missed pid=4242 source=$MAPPED exit=$CODE seconds=12 reason=Service unavailable"
+  assert_log "$DATA" "$EXPECTED_LOG" "start exit $CODE appends its first diagnostic line despite a stale installer error"
+done
+unlink "$DATA/install-error"
+INPUT='{"session_id":"json label","source":"clear","hook_event_name":"SessionStart","reason":"clear"}'
+for CODE in 1 5; do
+  : > "$DATA/hooks.log"
+  run_timed env ITER8_BIN="$START_WITH_DIAGNOSTIC" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE="$CODE" \
+    FAKE_ITER8_TEXT='' "$HOOK" start
+  quiet "start exit $CODE without a diagnostic"
+  assert_log "$DATA" "start missed pid=4242 source=clear exit=$CODE seconds=0" "start exit $CODE logs its outcome without a reason"
 done
 REASON_LIMIT="$(printf '%0200d' 0)"
 : > "$DATA/hooks.log"
-run env ITER8_BIN="$TMP/start-diagnostic" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE=1 \
+run_timed env ITER8_BIN="$START_WITH_DIAGNOSTIC" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE=1 \
   FAKE_ITER8_TEXT="${REASON_LIMIT}x" "$HOOK" start
 quiet 'start with a long unterminated diagnostic'
 assert_eq "$CALLS" "$START_CALL" 'long diagnostic start passes exact argv'
-assert_eq "$(log_messages "$DATA")" "start missed pid=4242 source=clear exit=1 seconds=<n> reason=$REASON_LIMIT" 'start caps its diagnostic at 200 characters'
-: > "$DATA/hooks.log"
-run env ITER8_BIN="$TMP/start-diagnostic" START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE=1 \
-  FAKE_ITER8_TEXT='Could not register session env label' "$HOOK" start
-quiet 'start with a session label in the diagnostic'
-assert_eq "$CALLS" "$START_CALL" 'start with a label in the diagnostic passes exact argv'
-assert_eq "$(log_messages "$DATA")" 'start missed pid=4242 source=clear exit=1 seconds=<n>' 'start omits a diagnostic containing its session label'
+assert_log "$DATA" "start missed pid=4242 source=clear exit=1 seconds=0 reason=$REASON_LIMIT" 'start caps its diagnostic at 200 characters'
+for LABEL_SOURCE in environment JSON; do
+  : > "$DATA/hooks.log"
+  case "$LABEL_SOURCE" in
+    environment) ENV_LABEL='session env label'; ACTIVE_LABEL="$ENV_LABEL" ;;
+    JSON) ENV_LABEL=''; ACTIVE_LABEL='json label' ;;
+  esac
+  run_timed env CLAUDE_CODE_SESSION_ID="$ENV_LABEL" ITER8_BIN="$START_WITH_DIAGNOSTIC" \
+    START_TEST_ITER8="$ITER8_BIN" FAKE_ITER8_CODE=1 FAKE_ITER8_TEXT="Could not register $ACTIVE_LABEL" "$HOOK" start
+  quiet "start with a diagnostic containing its $LABEL_SOURCE label"
+  assert_eq "$CALLS" "${START_CALL/session env label/$ACTIVE_LABEL}" "start passes the $LABEL_SOURCE label to the CLI"
+  assert_log "$DATA" 'start missed pid=4242 source=clear exit=1 seconds=0' "start omits a diagnostic containing its $LABEL_SOURCE label"
+done
 
-printf '%s\n' 'SECONDS=10' > "$TMP/hook-clock"
+normal_ancestry 42429
+: > "$DATA/hooks.log"
+EXPECTED_LOG=''
 for SOURCE in fork startup resume compact nonsense ''; do
   INPUT="$(jq -cn --arg source "$SOURCE" '{source:$source,session_id:"json label"}')"
   case "$SOURCE" in fork) MAPPED=resume ;; nonsense|'') MAPPED=startup ;; *) MAPPED="$SOURCE" ;; esac
-  : > "$DATA/hooks.log"
-  run env BASH_ENV="$TMP/hook-clock" "$HOOK" start
-  assert_eq "$CALLS" "$(printf 'hook\tstart\t--pid\t4242\t--label\tsession env label\t--source\t%s\t--agent\tclaude\tITER8_NO_INSTALL=1' "$MAPPED")" "source '$SOURCE' maps to $MAPPED"
-  assert_eq "$(log_messages "$DATA" '[1-9][0-9]+')" "start registered pid=4242 source=$MAPPED exit=0 seconds=<n>" "start logs the mapped source '$MAPPED' and its elapsed time"
+  run_timed env HOOK_TEST_SECONDS=10 "$HOOK" start
+  assert_eq "$CALLS" "$(printf 'hook\tstart\t--pid\t42429\t--label\tsession env label\t--source\t%s\t--agent\tclaude\tITER8_NO_INSTALL=1' "$MAPPED")" "source '$SOURCE' maps to $MAPPED"
+  EXPECTED_LOG="${EXPECTED_LOG:+$EXPECTED_LOG$'\n'}start registered pid=42429 source=$MAPPED exit=0 seconds=10"
+  assert_log "$DATA" "$EXPECTED_LOG" "start appends the full pid, mapped source '$MAPPED' and exact elapsed time"
 done
+normal_ancestry
 export CLAUDE_CODE_SESSION_ID=''
 : > "$DATA/hooks.log"
-run "$HOOK" start
+run_timed env FAKE_ITER8_MODE=leak "$HOOK" start
 assert_eq "$CALLS" $'hook\tstart\t--pid\t4242\t--label\tjson label\t--source\tstartup\t--agent\tclaude\tITER8_NO_INSTALL=1' 'empty environment label falls back to JSON'
-assert_eq "$(log_messages "$DATA")" 'start registered pid=4242 source=startup exit=0 seconds=<n>' 'start keeps its JSON session label out of the log'
+assert_stdout "$POINTER_ONE"$'\n' 'start emits the pointer without the note or capture'
+assert_log "$DATA" $'start registered pid=4242 source=startup exit=0 seconds=0\ndropped bytes=19\ndropped bytes=30' 'start keeps the JSON label, pointer and note out of the log'
 export CLAUDE_CODE_SESSION_ID='session env label'
 run "$HOOK" prompt
 assert_eq "$CALLS" $'hook\tprompt\t--pid\t4242\tITER8_NO_INSTALL=1' 'prompt argv is exact'
@@ -219,9 +274,9 @@ quiet 'wake pointers on stdout'
 run "$HOOK" prompt
 quiet 'nonzero prompt with valid stdout'
 : > "$DATA/hooks.log"
-run "$HOOK" start
+run_timed "$HOOK" start
 quiet 'nonzero start with valid stdout'
-assert_eq "$(log_messages "$DATA")" 'start missed pid=4242 source=startup exit=2 seconds=<n>' 'failed start with only stdout pointers logs no reason'
+assert_log "$DATA" 'start missed pid=4242 source=startup exit=2 seconds=0' 'failed start with only stdout pointers logs no reason'
 run "$HOOK" stop
 quiet 'nonzero stop with valid stdout'
 export FAKE_ITER8_MODE=silent
@@ -238,11 +293,11 @@ for CODE in 1 4 5 64 127; do
   export FAKE_ITER8_MODE=fail FAKE_ITER8_CODE="$CODE"
   for COMMAND in start prompt stop wake; do
     : > "$DATA/hooks.log"
-    if [ "$COMMAND" = wake ]; then run "$WAKE"; else run "$HOOK" "$COMMAND"; fi
+    if [ "$COMMAND" = wake ]; then run "$WAKE"; else run_timed "$HOOK" "$COMMAND"; fi
     quiet "$COMMAND CLI exit $CODE"
     assert_eq "$(printf '%s\n' "$CALLS" | wc -l | tr -d ' ')" 1 "$COMMAND CLI exit $CODE calls only once"
     if [ "$COMMAND" = start ]; then
-      assert_eq "$(log_messages "$DATA")" "start missed pid=4242 source=startup exit=$CODE seconds=<n>" "start exit $CODE keeps stderr pointers out of its diagnostic"
+      assert_log "$DATA" "start missed pid=4242 source=startup exit=$CODE seconds=0" "start exit $CODE keeps stderr pointers out of its diagnostic"
     fi
   done
 done
@@ -297,7 +352,7 @@ INPUT="$SAVED_INPUT"
 OWNER_CASE=0
 WAIT_CALL=$'hook\twait\t--pid\t4242\t--timeout-seconds\t86100\tITER8_NO_INSTALL=<unset>'
 REGISTER_CALLS="$WAIT_CALL"$'\n'"$START_CALL"$'\n'"$WAIT_CALL"
-WAKE_FALLBACK='wake owner missing at SessionStart; registering pid=4242 seconds=<n>'
+WAKE_FALLBACK='wake owner missing at SessionStart; registering pid=4242 seconds=0'
 WAKE_REGISTERED='wake registered pid=4242 source=clear'
 new_owner_case() {
   OWNER_CASE=$((OWNER_CASE + 1))
@@ -308,49 +363,64 @@ new_owner_case() {
 }
 
 new_owner_case
-run "$WAKE"
+run_timed "$WAKE"
 quiet 'wake registers a missing owner'
 assert_eq "$CALLS" "$REGISTER_CALLS" 'missing owner waits, registers with environment label, then waits once'
 if [ -f "$FAKE_ITER8_REGISTERED" ]; then pass 'wake creates the owner'; else fail 'wake creates the owner'; fi
-assert_contains "$(<"$DATA/hooks.log")" 'wake owner missing at SessionStart; registering' 'wake logs registration with its event tag'
-assert_eq "$(log_messages "$DATA")" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake logs the missing owner and registers exactly once'
+assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake logs the missing owner and registers exactly once'
 
 new_owner_case
 export FAKE_ITER8_MODE=pointer
-run "$WAKE"
+run_timed "$WAKE"
 assert_eq "$RC" 2 'registered wake returns 2 for wait pointers'
 assert_eq "$OUT" '' 'registered wake pointer stdout is empty'
 assert_eq "$ERR" "$POINTERS" 'registered wake relays both wait pointers'
 assert_eq "$CALLS" "$REGISTER_CALLS" 'pointer wake waits, registers, then waits once'
+assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake retains its registration record when the second wait returns pointers'
 
+cat > "$TMP/wake-registration-output" <<'EOF'
+#!/usr/bin/env bash
+"$WAKE_TEST_ITER8" "$@"
+code=$?
+if [ "$2" = start ]; then
+  if [ "$code" -ne 0 ] && [ -n "${WAKE_TEST_POINTER:-}" ]; then
+    printf '%s\n' "$WAKE_TEST_POINTER"
+  fi
+  printf '%s\n' 'wake fixture note'
+fi
+exit "$code"
+EOF
+chmod +x "$TMP/wake-registration-output"
 new_owner_case
 export FAKE_ITER8_START=register-pointer
-run "$WAKE"
+run_timed env ITER8_BIN="$TMP/wake-registration-output" WAKE_TEST_ITER8="$ITER8_BIN" "$WAKE"
 assert_eq "$RC" 2 'registration pointer returns 2'
 assert_eq "$OUT" '' 'registration pointer stdout is empty'
 assert_eq "$ERR" "$POINTER_TWO" 'registration relays only its pointer'
 assert_eq "$CALLS" "$WAIT_CALL"$'\n'"$START_CALL" 'registration pointer prevents another wait'
 if [ -f "$FAKE_ITER8_REGISTERED" ]; then pass 'registration pointer creates the owner'; else fail 'registration pointer creates the owner'; fi
-LOG="$(<"$DATA/hooks.log")"
-if [[ "$LOG" = *'Review round'* ]] || [[ "$LOG" = *secret* ]]; then fail 'registration log contains pointer or note text'; else pass 'registration log keeps pointer and note text private'; fi
-assert_eq "$(log_messages "$DATA")" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake logs registration before returning its pointer'
+assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED"$'\ndropped bytes=17' 'wake logs registration without exposing the pointer or note'
 
-new_owner_case
-export FAKE_ITER8_START=fail
-run "$WAKE"
-quiet 'failed wake registration'
-assert_eq "$CALLS" "$WAIT_CALL"$'\n'"$START_CALL" 'failed registration stops after two calls'
-assert_contains "$(<"$DATA/hooks.log")" 'wake registration failed with exit 5' 'wake logs registration failure'
-assert_eq "$(log_messages "$DATA")" "$WAKE_FALLBACK"$'\n''wake registration failed with exit 5 pid=4242' 'failed wake registration logs the exit code and pid exactly once'
-if [ ! -e "$FAKE_ITER8_REGISTERED" ]; then pass 'failed registration leaves no owner'; else fail 'failed registration leaves no owner'; fi
+for CODE in 5 64; do
+  new_owner_case
+  case "$CODE" in
+    5) MODE=fail; FAILURE_POINTER="$POINTER_TWO" ;;
+    64) MODE=unsupported; FAILURE_POINTER='' ;;
+  esac
+  run_timed env FAKE_ITER8_START="$MODE" ITER8_BIN="$TMP/wake-registration-output" \
+    WAKE_TEST_ITER8="$ITER8_BIN" WAKE_TEST_POINTER="$FAILURE_POINTER" "$WAKE"
+  quiet "wake registration exit $CODE"
+  assert_eq "$CALLS" "$WAIT_CALL"$'\n'"$START_CALL" "registration exit $CODE stops after two calls"
+  assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"wake registration failed with exit $CODE pid=4242" "failed wake registration logs exit $CODE and pid without the label, pointer or note"
+  if [ ! -e "$FAKE_ITER8_REGISTERED" ]; then pass 'failed registration leaves no owner'; else fail 'failed registration leaves no owner'; fi
+done
 
 new_owner_case
 export FAKE_ITER8_START=noop
-run "$WAKE"
+run_timed "$WAKE"
 quiet 'owner still missing after registration'
 assert_eq "$CALLS" "$REGISTER_CALLS" 'owner still missing stops after three calls'
-assert_contains "$(<"$DATA/hooks.log")" 'wake owner still missing after registration' 'wake logs a missing owner after registration'
-assert_eq "$(log_messages "$DATA")" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED"$'\n''wake owner still missing after registration pid=4242' 'wake logs successful registration and the pid of the still-missing owner'
+assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED"$'\n''wake owner still missing after registration pid=4242' 'wake logs successful registration and the pid of the still-missing owner'
 
 for EVENT in UserPromptSubmit Stop; do
   new_owner_case
@@ -358,22 +428,22 @@ for EVENT in UserPromptSubmit Stop; do
   run "$WAKE"
   quiet "$EVENT wake with missing owner"
   assert_eq "$CALLS" $'hook\twait\t--pid\t4242\t--timeout-seconds\t86100\tITER8_NO_INSTALL=1' "$EVENT missing owner makes only one wait call"
-  assert_contains "$(<"$DATA/hooks.log")" 'wake owner missing outside SessionStart' "$EVENT logs its missing owner"
+  assert_log "$DATA" 'wake owner missing outside SessionStart' "$EVENT logs its missing owner without announcing registration"
 done
 
 new_owner_case
 export CLAUDE_CODE_SESSION_ID=''
 INPUT='{"hook_event_name":"SessionStart","source":"clear"}'
-run "$WAKE"
+run_timed "$WAKE"
 quiet 'missing owner without session label'
 assert_eq "$CALLS" "$WAIT_CALL" 'missing label prevents registration'
-assert_contains "$(<"$DATA/hooks.log")" 'wake session label is missing' 'wake logs a missing label'
+assert_log "$DATA" "$WAKE_FALLBACK"$'\n''wake session label is missing' 'wake announces the missing owner before logging the missing label'
 
 new_owner_case
-run "$WAKE"
+run_timed "$WAKE"
 quiet 'wake registration with JSON label'
 assert_eq "$CALLS" "$WAIT_CALL"$'\n'$'hook\tstart\t--pid\t4242\t--label\tjson label\t--source\tclear\t--agent\tclaude\tITER8_NO_INSTALL=1'$'\n'"$WAIT_CALL" 'wake falls back to the JSON session label'
-assert_eq "$(log_messages "$DATA")" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake keeps the JSON session label out of both registration lines'
+assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake keeps the JSON session label out of both registration lines'
 export CLAUDE_CODE_SESSION_ID='session env label'
 
 new_owner_case
@@ -381,14 +451,17 @@ new_owner_case
 run "$WAKE"
 quiet 'wake with an existing owner'
 assert_eq "$CALLS" "$WAIT_CALL" 'existing owner makes only one wait call'
-assert_eq "$(<"$DATA/hooks.log")" '' 'existing owner needs no registration log'
+assert_log "$DATA" '' 'existing owner needs no registration log'
 
 new_owner_case
+normal_ancestry 42429
 INPUT='{"session_id":"json label","source":"fork","hook_event_name":"SessionStart"}'
-run env BASH_ENV="$TMP/hook-clock" "$WAKE"
+run_timed env HOOK_TEST_SECONDS=10 "$WAKE"
 quiet 'wake registration from fork'
-assert_eq "$CALLS" "$WAIT_CALL"$'\n'$'hook\tstart\t--pid\t4242\t--label\tsession env label\t--source\tresume\t--agent\tclaude\tITER8_NO_INSTALL=1'$'\n'"$WAIT_CALL" 'wake maps fork to resume when registering'
-assert_eq "$(log_messages "$DATA" '[1-9][0-9]+')" "$WAKE_FALLBACK"$'\n''wake registered pid=4242 source=resume' 'wake logs the mapped fork source and its elapsed time'
+FORK_WAIT_CALL="${WAIT_CALL/4242/42429}"
+assert_eq "$CALLS" "$FORK_WAIT_CALL"$'\n'$'hook\tstart\t--pid\t42429\t--label\tsession env label\t--source\tresume\t--agent\tclaude\tITER8_NO_INSTALL=1'$'\n'"$FORK_WAIT_CALL" 'wake maps fork to resume when registering'
+assert_log "$DATA" $'wake owner missing at SessionStart; registering pid=42429 seconds=10\nwake registered pid=42429 source=resume' 'wake logs the full pid, mapped fork source and exact elapsed time'
+normal_ancestry
 unset FAKE_ITER8_REGISTERED FAKE_ITER8_START
 
 FIRST_INSTALL="$TMP/first install"
@@ -416,36 +489,50 @@ unset ITER8_BIN ITER8_NO_INSTALL FAKE_DELAY FAKE_DOWNLOAD
 TEST_PATH="$FIRST_INSTALL/tools:$TMP/tools:$PATH"
 INPUT='{"session_id":"json label","source":"clear","hook_event_name":"SessionStart"}'
 INSTALLED="$ITER8_PLUGIN_DATA/releases/v9.9.9/iter8"
-run "$PLUGIN/scripts/hook.sh" start
+run_timed "$PLUGIN/scripts/hook.sh" start
 quiet 'start before the first install'
 assert_eq "$CALLS" '' 'start before install never executes the release binary'
 if [ ! -e "$INSTALLED" ]; then pass 'start leaves the first installation to wake'; else fail 'start leaves the first installation to wake'; fi
 MISSING_RELEASE="iter8: pinned binary is missing at $INSTALLED (ITER8_NO_INSTALL=1)"
-assert_eq "$(log_messages "$ITER8_PLUGIN_DATA")" "start missed pid=4242 source=clear exit=69 seconds=<n> reason=${MISSING_RELEASE:0:200}" 'first start logs the launcher diagnostic before any install error exists'
+MISSING_RELEASE_RECORD="start missed pid=4242 source=clear exit=69 seconds=0 reason=${MISSING_RELEASE:0:200}"
+assert_log "$ITER8_PLUGIN_DATA" "$MISSING_RELEASE_RECORD" 'first start logs the launcher diagnostic before any install error exists'
+printf '%s\n' 'unreadable installer diagnostic' > "$ITER8_PLUGIN_DATA/install-error"
+chmod 000 "$ITER8_PLUGIN_DATA/install-error"
+if [ -r "$ITER8_PLUGIN_DATA/install-error" ]; then
+  printf '%s\n' '  SKIP: this user can read a mode-000 installer diagnostic'
+else
+  run_timed "$PLUGIN/scripts/hook.sh" start
+  quiet 'start with an unreadable installer diagnostic'
+  assert_eq "$CALLS" '' 'start with an unreadable diagnostic never executes the release binary'
+  assert_log "$ITER8_PLUGIN_DATA" "$MISSING_RELEASE_RECORD"$'\n'"$MISSING_RELEASE_RECORD" 'start falls back to the launcher diagnostic when the saved error is unreadable'
+fi
+unlink "$ITER8_PLUGIN_DATA/install-error"
 run env FAKE_DOWNLOAD=fail "$PLUGIN/scripts/wake.sh"
 quiet 'wake after a failed first download'
 assert_eq "$CALLS" '' 'failed download never executes the release binary'
 INSTALL_REASON='release download failed: https://github.com/mayberuk/iter8/releases/download/v9.9.9/iter8-linux-x64'
 assert_eq "$(<"$ITER8_PLUGIN_DATA/install-error")" "$INSTALL_REASON" 'first download failure saves the installer diagnostic'
 : > "$ITER8_PLUGIN_DATA/hooks.log"
-run "$PLUGIN/scripts/hook.sh" start
+run_timed "$PLUGIN/scripts/hook.sh" start
 assert_eq "$RC" 0 'start after failed download exits 0'
-assert_eq "$OUT" "iter8 is not installed: $INSTALL_REASON" 'start after failed download reports the saved diagnostic on stdout'
+assert_stdout "iter8 is not installed: $INSTALL_REASON"$'\n' 'start after failed download reports the saved diagnostic on stdout'
 assert_eq "$ERR" '' 'start after failed download suppresses launcher stderr'
 assert_eq "$CALLS" '' 'start after failed download never executes the release binary'
-assert_eq "$(log_messages "$ITER8_PLUGIN_DATA")" "start missed pid=4242 source=clear exit=69 seconds=<n> reason=$INSTALL_REASON" 'start exit 69 prefers the saved installer diagnostic'
+assert_log "$ITER8_PLUGIN_DATA" "start missed pid=4242 source=clear exit=69 seconds=0 reason=$INSTALL_REASON" 'start exit 69 prefers the saved installer diagnostic'
 mv "$PLUGIN/release.json" "$FIRST_INSTALL/release.json"
 : > "$ITER8_PLUGIN_DATA/hooks.log"
-run "$PLUGIN/scripts/hook.sh" start
+LONG_INSTALL_REASON="Installation failed: ${REASON_LIMIT}x"
+printf '%s\n%s\n' "$LONG_INSTALL_REASON" 'second line must stay private' > "$ITER8_PLUGIN_DATA/install-error"
+run_timed "$PLUGIN/scripts/hook.sh" start
 assert_eq "$RC" 0 'start without a release pin exits 0'
-assert_eq "$OUT" "iter8 is not installed: $INSTALL_REASON" 'start without a release pin reports the saved diagnostic on stdout'
+assert_stdout "iter8 is not installed: $LONG_INSTALL_REASON"$'\n' 'start without a release pin prints the complete first saved diagnostic line and one newline'
 assert_eq "$ERR" '' 'start without a release pin suppresses launcher stderr'
 assert_eq "$CALLS" '' 'start without a release pin never executes the release binary'
-assert_eq "$(log_messages "$ITER8_PLUGIN_DATA")" "start missed pid=4242 source=clear exit=78 seconds=<n> reason=$INSTALL_REASON" 'start exit 78 prefers the saved installer diagnostic'
-run env ITER8_PLUGIN_DATA="$FIRST_INSTALL/unpinned-data" "$PLUGIN/scripts/hook.sh" start
+assert_log "$ITER8_PLUGIN_DATA" "start missed pid=4242 source=clear exit=78 seconds=0 reason=${LONG_INSTALL_REASON:0:200}" 'start exit 78 bounds the saved diagnostic in the log'
+run_timed env ITER8_PLUGIN_DATA="$FIRST_INSTALL/unpinned-data" "$PLUGIN/scripts/hook.sh" start
 quiet 'start without a release pin or saved diagnostic'
 assert_eq "$CALLS" '' 'start without a release pin or saved diagnostic never executes the release binary'
-assert_eq "$(log_messages "$FIRST_INSTALL/unpinned-data")" 'start missed pid=4242 source=clear exit=78 seconds=<n> reason=iter8: no iter8 release is pinned yet — run scripts/pin-release.sh <version>' 'start exit 78 falls back to the launcher diagnostic'
+assert_log "$FIRST_INSTALL/unpinned-data" 'start missed pid=4242 source=clear exit=78 seconds=0 reason=iter8: no iter8 release is pinned yet — run scripts/pin-release.sh <version>' 'start exit 78 falls back to the launcher diagnostic'
 mv "$FIRST_INSTALL/release.json" "$PLUGIN/release.json"
 run "$PLUGIN/scripts/wake.sh"
 quiet 'wake after the first uninstalled start'
@@ -501,11 +588,11 @@ normal_ancestry
 unset ITER8_BIN
 printf '%s\n%s\n' 'release download failed' 'second line must stay private' > "$DATA/install-error"
 : > "$DATA/hooks.log"
-run "$HOOK" start
+run_timed "$HOOK" start
 assert_eq "$RC" 0 'missing pinned release exits 0'
-assert_eq "$OUT" 'iter8 is not installed: release download failed' 'missing release reports only first install-error line'
+assert_stdout $'iter8 is not installed: release download failed\n' 'missing release reports only first install-error line'
 assert_eq "$ERR" '' 'missing release suppresses launcher stderr'
-assert_eq "$(log_messages "$DATA")" 'start missed pid=4242 source=startup exit=69 seconds=<n> reason=release download failed' 'start logs only the first line of a saved install error'
+assert_log "$DATA" 'start missed pid=4242 source=startup exit=69 seconds=0 reason=release download failed' 'start logs only the first line of a saved install error'
 run "$WAKE"
 quiet 'missing binary wake'
 unlink "$DATA/install-error"
@@ -514,7 +601,7 @@ quiet 'missing binary without install-error'
 export ITER8_BIN="$ROOT/tests/fixtures/fake-iter8" FAKE_ITER8_MODE=fail FAKE_ITER8_CODE=69
 printf '%s\n' 'pinned binary is missing' > "$DATA/install-error"
 run "$HOOK" start
-assert_eq "$OUT" 'iter8 is not installed: pinned binary is missing' 'launcher exit 69 reports saved error'
+assert_stdout $'iter8 is not installed: pinned binary is missing\n' 'launcher exit 69 reports saved error'
 unlink "$DATA/install-error"
 run "$HOOK" start
 quiet 'launcher exit 69 without saved error'
@@ -557,22 +644,28 @@ assert_eq "$(jq --argjson seconds "$WAIT_SECONDS" '[.hooks[][].hooks[] | select(
 assert_eq "$(jq -r '[.hooks[][].hooks[] | select(has("statusMessage")) | .command] | join("\n")' "$ROOT/hooks/hooks.json")" '"${CLAUDE_PLUGIN_ROOT}/scripts/hook.sh" start' 'only sync start declares statusMessage'
 assert_eq "$(jq 'has("description") and has("hooks")' "$ROOT/hooks/hooks.json")" true 'hook configuration has description and wrapper'
 unset FAKE_ITER8_TEXT ITER8_PLUGIN_DATA
+cat > "$TMP/elapsed-iter8" <<'EOF'
+#!/usr/bin/env bash
+kill -s USR1 "$HOOK_TEST_CLOCK_PID" || exit 1
+exec "$TIMED_TEST_ITER8" "$@"
+EOF
+chmod +x "$TMP/elapsed-iter8"
 for EVENT_NAME in prompt tool stop; do
   : > "$DATA/hooks.log"
-  export FAKE_ITER8_MODE=silent
-  run "$HOOK" "$EVENT_NAME"
-  assert_eq "$(<"$DATA/hooks.log")" '' "a fast successful $EVENT_NAME hook logs nothing"
-  export FAKE_ITER8_MODE=fail FAKE_ITER8_CODE=5
-  run "$HOOK" "$EVENT_NAME"
-  assert_eq "$(<"$DATA/hooks.log")" '' "a $EVENT_NAME hook finding no service logs nothing"
-  export FAKE_ITER8_CODE=1
-  run "$HOOK" "$EVENT_NAME"
-  assert_contains "$(<"$DATA/hooks.log")" "$EVENT_NAME exit=1 seconds=" "a failing $EVENT_NAME hook logs its exit code"
-  assert_contains "$(<"$DATA/hooks.log")" "reason=Review round R12 from larkspur" "a failing $EVENT_NAME hook logs the first line the CLI wrote to stderr"
+  for ELAPSED in 0 1; do
+    run_timed env HOOK_TEST_ELAPSED="$ELAPSED" ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" \
+      FAKE_ITER8_MODE=silent "$HOOK" "$EVENT_NAME"
+    assert_log "$DATA" '' "a successful $EVENT_NAME hook at $ELAPSED seconds logs nothing"
+    run_timed env HOOK_TEST_ELAPSED="$ELAPSED" ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" \
+      FAKE_ITER8_MODE=fail FAKE_ITER8_CODE=5 "$HOOK" "$EVENT_NAME"
+    assert_log "$DATA" '' "a $EVENT_NAME hook finding no service at $ELAPSED seconds logs nothing"
+  done
+  run_timed env FAKE_ITER8_MODE=fail FAKE_ITER8_CODE=1 "$HOOK" "$EVENT_NAME"
+  assert_log "$DATA" "$EVENT_NAME exit=1 seconds=0 reason=$POINTER_ONE" "a failing $EVENT_NAME hook logs its exit code and first stderr line"
   : > "$DATA/hooks.log"
-  export FAKE_ITER8_MODE=sleep FAKE_ITER8_SLEEP=2
-  run "$HOOK" "$EVENT_NAME"
-  assert_contains "$(<"$DATA/hooks.log")" "$EVENT_NAME exit=0 seconds=" "a slow $EVENT_NAME hook logs its duration"
+  run_timed env HOOK_TEST_ELAPSED=2 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" \
+    FAKE_ITER8_MODE=silent "$HOOK" "$EVENT_NAME"
+  assert_log "$DATA" "$EVENT_NAME exit=0 seconds=2" "a slow $EVENT_NAME hook logs its duration"
 done
 unset FAKE_ITER8_MODE FAKE_ITER8_CODE FAKE_ITER8_SLEEP
 printf '\niter8 hooks: %s passed, %s failed\n' "$PASS" "$FAIL"
