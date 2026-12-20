@@ -58,6 +58,12 @@ if [ -n "${HOOK_TEST_ELAPSED:-}" ] && [ -z "${HOOK_TEST_CLOCK_PID:-}" ]; then
   export HOOK_TEST_CLOCK_PID=$$
 fi
 EOF
+cat > "$TMP/elapsed-iter8" <<'EOF'
+#!/usr/bin/env bash
+kill -s USR1 "$HOOK_TEST_CLOCK_PID" || exit 1
+exec "$TIMED_TEST_ITER8" "$@"
+EOF
+chmod +x "$TMP/elapsed-iter8"
 run() {
   : > "$FAKE_ITER8_LOG"
   printf '%s' "$INPUT" | env PATH="$TEST_PATH" "$@" > "$TMP/stdout" 2> "$TMP/stderr"
@@ -172,9 +178,9 @@ EXPECTED_LOG=''
 for SOURCE in fork startup resume compact nonsense ''; do
   INPUT="$(jq -cn --arg source "$SOURCE" '{source:$source,session_id:"json label"}')"
   case "$SOURCE" in fork) MAPPED=resume ;; nonsense|'') MAPPED=startup ;; *) MAPPED="$SOURCE" ;; esac
-  run_timed env HOOK_TEST_SECONDS=10 "$HOOK" start
+  run_timed env HOOK_TEST_ELAPSED=2 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" "$HOOK" start
   assert_eq "$CALLS" "$(printf 'hook\tstart\t--pid\t42429\t--label\tsession env label\t--source\t%s\t--agent\tclaude\tITER8_NO_INSTALL=1' "$MAPPED")" "source '$SOURCE' maps to $MAPPED"
-  EXPECTED_LOG="${EXPECTED_LOG:+$EXPECTED_LOG$'\n'}start registered pid=42429 source=$MAPPED exit=0 seconds=10"
+  EXPECTED_LOG="${EXPECTED_LOG:+$EXPECTED_LOG$'\n'}start registered pid=42429 source=$MAPPED exit=0 seconds=2"
   assert_log "$DATA" "$EXPECTED_LOG" "start appends the full pid, mapped source '$MAPPED' and exact elapsed time"
 done
 normal_ancestry
@@ -648,12 +654,6 @@ assert_eq "$(jq --argjson seconds "$WAIT_SECONDS" '[.hooks[][].hooks[] | select(
 assert_eq "$(jq -r '[.hooks[][].hooks[] | select(has("statusMessage")) | .command] | join("\n")' "$ROOT/hooks/hooks.json")" '"${CLAUDE_PLUGIN_ROOT}/scripts/hook.sh" start' 'only sync start declares statusMessage'
 assert_eq "$(jq 'has("description") and has("hooks")' "$ROOT/hooks/hooks.json")" true 'hook configuration has description and wrapper'
 unset FAKE_ITER8_TEXT ITER8_PLUGIN_DATA
-cat > "$TMP/elapsed-iter8" <<'EOF'
-#!/usr/bin/env bash
-kill -s USR1 "$HOOK_TEST_CLOCK_PID" || exit 1
-exec "$TIMED_TEST_ITER8" "$@"
-EOF
-chmod +x "$TMP/elapsed-iter8"
 for EVENT_NAME in prompt tool stop; do
   : > "$DATA/hooks.log"
   for ELAPSED in 0 1; do
