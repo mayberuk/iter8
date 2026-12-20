@@ -36,7 +36,7 @@ if [ "$CODE" -eq 3 ]; then
     iter8_log wake 'owner missing outside SessionStart'
     exit 0
   fi
-  iter8_log wake 'owner missing at SessionStart; registering'
+  iter8_log wake "owner missing at SessionStart; registering pid=$PID seconds=$SECONDS"
   LABEL="${CLAUDE_CODE_SESSION_ID:-}"
   [ -n "$LABEL" ] || LABEL="$(hook_input_field session_id)"
   if [ -z "$LABEL" ]; then
@@ -49,9 +49,10 @@ if [ "$CODE" -eq 3 ]; then
   ITER8_NO_INSTALL=1 "$ROOT/bin/iter8" hook start --pid "$PID" --label "$LABEL" --source "$SOURCE" --agent claude > "$START" 2>/dev/null
   START_CODE=$?
   if [ "$START_CODE" -ne 0 ]; then
-    iter8_log wake "registration failed with exit $START_CODE"
+    iter8_log wake "registration failed with exit $START_CODE pid=$PID"
     exit 0
   fi
+  iter8_log wake "registered pid=$PID source=$SOURCE"
   POINTERS="$(filter_pointers < "$START")"
   if [ -n "$POINTERS" ]; then
     printf '%s\n' "$POINTERS" >&2
@@ -59,7 +60,7 @@ if [ "$CODE" -eq 3 ]; then
   fi
   wait_for_round
   if [ "$CODE" -eq 3 ]; then
-    iter8_log wake 'owner still missing after registration'
+    iter8_log wake "owner still missing after registration pid=$PID"
     exit 0
   fi
 fi

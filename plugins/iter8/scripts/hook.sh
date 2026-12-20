@@ -60,15 +60,30 @@ case "$EVENT" in
       ITER8_NO_INSTALL=1 "$ROOT/bin/iter8" hook prompt --pid "$PID" > "$OUTPUT" 2>"$OUTPUT.err"
     fi
     CODE=$?
-    log_outcome "$CODE" "$(first_line "$OUTPUT.err")"
+    if [ "$EVENT" = start ]; then
+      if [ "$CODE" -eq 0 ]; then
+        iter8_log start "registered pid=$PID source=$SOURCE exit=0 seconds=$SECONDS"
+      else
+        INSTALL_NOTICE=''
+        if { [ "$CODE" -eq 69 ] || [ "$CODE" -eq 78 ]; } && [ -r "$DATA/install-error" ]; then
+          REASON=''
+          IFS= read -r REASON 2>/dev/null < "$DATA/install-error" || :
+          INSTALL_NOTICE="iter8 is not installed: $REASON"
+        else
+          REASON="$(first_line "$OUTPUT.err")"
+        fi
+        case "$REASON" in
+          *"$LABEL"*|*'Review round '*) REASON='' ;;
+        esac
+        REASON="${REASON:0:200}"
+        iter8_log start "missed pid=$PID source=$SOURCE exit=$CODE seconds=$SECONDS${REASON:+ reason=$REASON}"
+        [ -z "$INSTALL_NOTICE" ] || printf '%s\n' "$INSTALL_NOTICE"
+      fi
+    else
+      log_outcome "$CODE" "$(first_line "$OUTPUT.err")"
+    fi
     if [ "$CODE" -eq 0 ]; then
       filter_pointers 5 < "$OUTPUT"
-    elif [ "$EVENT" = start ] && { [ "$CODE" -eq 69 ] || [ "$CODE" -eq 78 ]; }; then
-      if [ -r "$DATA/install-error" ]; then
-        REASON=''
-        IFS= read -r REASON 2>/dev/null < "$DATA/install-error" || :
-        printf 'iter8 is not installed: %s\n' "$REASON"
-      fi
     fi
     ;;
   tool)
