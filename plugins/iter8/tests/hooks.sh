@@ -418,21 +418,28 @@ for MODE in silent pointer leak stdout-wake; do
     silent|pointer)
       OWNER_AFTER=3
       EXPECTED_CALLS="$TWO_RETRY_CALLS"
-      EXPECTED_LOG="$FIRST_MISSED_RETRY"$'\n''wake owner found on retry 2 pid=4242 seconds=0'
+      EXPECTED_LOG='wake retry 1 of 5 owner missing at SessionStart pid=4242 seconds=4
+wake owner found on retry 2 pid=4242 seconds=6'
       ;;
     leak)
       OWNER_AFTER=6
       EXPECTED_CALLS="$FIVE_RETRY_CALLS"
-      EXPECTED_LOG="$FOUR_MISSED_RETRIES"$'\n''wake owner found on retry 5 pid=4242 seconds=0'$'\ndropped bytes=19\ndropped bytes=30'
+      EXPECTED_LOG='wake retry 1 of 5 owner missing at SessionStart pid=4242 seconds=4
+wake retry 2 of 5 owner missing at SessionStart pid=4242 seconds=6
+wake retry 3 of 5 owner missing at SessionStart pid=4242 seconds=8
+wake retry 4 of 5 owner missing at SessionStart pid=4242 seconds=10
+wake owner found on retry 5 pid=4242 seconds=12
+dropped bytes=19
+dropped bytes=30'
       ;;
     stdout-wake)
       OWNER_AFTER=2
       EXPECTED_CALLS="$FIRST_RETRY_CALLS"
-      EXPECTED_LOG='wake owner found on retry 1 pid=4242 seconds=0'
+      EXPECTED_LOG='wake owner found on retry 1 pid=4242 seconds=4'
       ;;
   esac
   CASE="wake finds an owner on wait $OWNER_AFTER in $MODE mode"
-  run_wake_retry env HOOK_TEST_ELAPSED=7 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" \
+  run_wake_retry env HOOK_TEST_WAIT_SECONDS=2 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" \
     FAKE_ITER8_OWNER_AFTER_WAITS="$OWNER_AFTER" FAKE_ITER8_MODE="$MODE" "$WAKE"
   case "$MODE" in
     silent|stdout-wake) quiet "$CASE" ;;
@@ -444,7 +451,7 @@ for MODE in silent pointer leak stdout-wake; do
       ;;
   esac
   assert_eq "$CALLS" "$EXPECTED_CALLS" "$CASE sleeps before each retry and skips registration"
-  assert_log "$DATA" "${EXPECTED_LOG//seconds=0/seconds=7}" "$CASE logs each retry's outcome and elapsed time"
+  assert_log "$DATA" "$EXPECTED_LOG" "$CASE logs each retry's outcome and elapsed time"
 done
 
 for CODE in 5 1 127; do
@@ -472,12 +479,43 @@ for CODE in 5 1 127; do
   assert_log "$DATA" "$EXPECTED_LOG" "wake logs the retry number, exit $CODE and pid"
 done
 
+cat > "$TMP/wake-registration" <<'EOF'
+#!/usr/bin/env bash
+if [ "$2" = start ] && [ -n "${WAKE_TEST_LOG_SNAPSHOT:-}" ]; then
+  cp "$WAKE_TEST_HOOK_LOG" "$WAKE_TEST_LOG_SNAPSHOT" || exit 1
+fi
+"$WAKE_TEST_ITER8" "$@"
+code=$?
+if [ "$2" = start ]; then
+  if [ "$code" -ne 0 ] && [ -n "${WAKE_TEST_POINTER:-}" ]; then
+    printf '%s\n' "$WAKE_TEST_POINTER"
+  fi
+  if [ -n "${WAKE_TEST_NOTE:-}" ]; then
+    printf '%s\n' "$WAKE_TEST_NOTE"
+  fi
+  if [ "$code" -eq 5 ]; then
+    printf '%s\n' 'registration fixture diagnostic' >&2
+  fi
+fi
+exit "$code"
+EOF
+chmod +x "$TMP/wake-registration"
+
 new_owner_case
-run_wake_retry "$WAKE"
+mkdir "$TMP/registration-start"
+run_wake_retry env ITER8_BIN="$TMP/wake-registration" WAKE_TEST_ITER8="$ITER8_BIN" \
+  WAKE_TEST_HOOK_LOG="$DATA/hooks.log" WAKE_TEST_LOG_SNAPSHOT="$TMP/registration-start/hooks.log" "$WAKE"
 quiet 'wake registers a missing owner'
 assert_eq "$CALLS" "$REGISTER_CALLS" 'missing owner retries five times, registers with environment label, then waits once'
 if [ -f "$FAKE_ITER8_REGISTERED" ]; then pass 'wake creates the owner'; else fail 'wake creates the owner'; fi
+assert_log "$TMP/registration-start" "$WAKE_FALLBACK" 'wake logs all five misses before calling registration'
 assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake logs the missing owner and registers exactly once'
+
+new_owner_case
+run_wake_retry env FAKE_ITER8_WAIT_EXIT=7:5 "$WAKE"
+quiet 'wake wait exits 5 after successful registration'
+assert_eq "$CALLS" "$REGISTER_CALLS" 'wake waits once after successful registration even if that wait fails'
+assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake log ends at successful registration when the follow-up wait exits 5'
 
 new_owner_case
 export FAKE_ITER8_MODE=pointer
@@ -488,22 +526,10 @@ assert_eq "$ERR" "$POINTERS" 'registered wake relays both wait pointers'
 assert_eq "$CALLS" "$REGISTER_CALLS" 'pointer wake retries five times, registers, then waits once'
 assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake retains its registration record when the final wait returns pointers'
 
-cat > "$TMP/wake-registration-output" <<'EOF'
-#!/usr/bin/env bash
-"$WAKE_TEST_ITER8" "$@"
-code=$?
-if [ "$2" = start ]; then
-  if [ "$code" -ne 0 ] && [ -n "${WAKE_TEST_POINTER:-}" ]; then
-    printf '%s\n' "$WAKE_TEST_POINTER"
-  fi
-  printf '%s\n' 'wake fixture note'
-fi
-exit "$code"
-EOF
-chmod +x "$TMP/wake-registration-output"
 new_owner_case
 export FAKE_ITER8_START=register-pointer
-run_wake_retry env ITER8_BIN="$TMP/wake-registration-output" WAKE_TEST_ITER8="$ITER8_BIN" "$WAKE"
+run_wake_retry env ITER8_BIN="$TMP/wake-registration" WAKE_TEST_ITER8="$ITER8_BIN" \
+  WAKE_TEST_NOTE='wake fixture note' "$WAKE"
 assert_eq "$RC" 2 'registration pointer returns 2'
 assert_eq "$OUT" '' 'registration pointer stdout is empty'
 assert_eq "$ERR" "$POINTER_TWO" 'registration relays only its pointer'
@@ -517,8 +543,8 @@ for CODE in 5 64; do
     5) MODE=fail; FAILURE_POINTER="$POINTER_TWO" ;;
     64) MODE=unsupported; FAILURE_POINTER='' ;;
   esac
-  run_wake_retry env FAKE_ITER8_START="$MODE" ITER8_BIN="$TMP/wake-registration-output" \
-    WAKE_TEST_ITER8="$ITER8_BIN" WAKE_TEST_POINTER="$FAILURE_POINTER" "$WAKE"
+  run_wake_retry env FAKE_ITER8_START="$MODE" ITER8_BIN="$TMP/wake-registration" \
+    WAKE_TEST_ITER8="$ITER8_BIN" WAKE_TEST_NOTE='wake fixture note' WAKE_TEST_POINTER="$FAILURE_POINTER" "$WAKE"
   quiet "wake registration exit $CODE"
   assert_eq "$CALLS" "$FIVE_RETRY_CALLS"$'\n'"$START_CALL" "registration exit $CODE stops without another wait"
   assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"wake registration failed with exit $CODE pid=4242" "failed wake registration logs exit $CODE and pid without the label, pointer or note"
