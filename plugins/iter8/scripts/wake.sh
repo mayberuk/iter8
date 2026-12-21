@@ -36,6 +36,27 @@ if [ "$CODE" -eq 3 ]; then
     iter8_log wake 'owner missing outside SessionStart'
     exit 0
   fi
+  # The 12 s total outlasts the synchronous start hook's 10 s timeout so it can register or be killed before wake falls back.
+  RETRY_DELAYS=(1 1 2 4 4)
+  RETRY=0
+  for DELAY in "${RETRY_DELAYS[@]}"; do
+    RETRY=$((RETRY + 1))
+    sleep "$DELAY"
+    wait_for_round
+    case "$CODE" in
+      3) iter8_log wake "retry $RETRY of ${#RETRY_DELAYS[@]} owner missing at SessionStart pid=$PID seconds=$SECONDS" ;;
+      0|2)
+        iter8_log wake "owner found on retry $RETRY pid=$PID seconds=$SECONDS"
+        break
+        ;;
+      *)
+        iter8_log wake "retry $RETRY ended with exit $CODE pid=$PID"
+        exit 0
+        ;;
+    esac
+  done
+fi
+if [ "$CODE" -eq 3 ]; then
   iter8_log wake "owner missing at SessionStart; registering pid=$PID seconds=$SECONDS"
   LABEL="${CLAUDE_CODE_SESSION_ID:-}"
   [ -n "$LABEL" ] || LABEL="$(hook_input_field session_id)"
