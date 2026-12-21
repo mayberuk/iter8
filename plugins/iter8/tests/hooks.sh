@@ -54,14 +54,20 @@ cat > "$TMP/hook-clock" <<'EOF'
 # Unsetting SECONDS turns it into a regular variable that cannot tick during a test.
 unset SECONDS
 SECONDS=0
-if [ -n "${HOOK_TEST_ELAPSED:-}" ] && [ -z "${HOOK_TEST_CLOCK_PID:-}" ]; then
-  trap 'SECONDS=$HOOK_TEST_ELAPSED' USR1
+if [ -z "${HOOK_TEST_CLOCK_PID:-}" ]; then
+  if [ -n "${HOOK_TEST_WAIT_SECONDS:-}" ]; then
+    trap 'SECONDS=$((SECONDS + HOOK_TEST_WAIT_SECONDS))' USR1
+  elif [ -n "${HOOK_TEST_ELAPSED:-}" ]; then
+    trap 'SECONDS=$HOOK_TEST_ELAPSED' USR1
+  fi
   export HOOK_TEST_CLOCK_PID=$$
 fi
 EOF
 cat > "$TMP/elapsed-iter8" <<'EOF'
 #!/usr/bin/env bash
-kill -s USR1 "$HOOK_TEST_CLOCK_PID" || exit 1
+if [ -z "${HOOK_TEST_WAIT_SECONDS:-}" ] || [ "${2:-}" = wait ]; then
+  kill -s USR1 "$HOOK_TEST_CLOCK_PID" || exit 1
+fi
 exec "$TIMED_TEST_ITER8" "$@"
 EOF
 chmod +x "$TMP/elapsed-iter8"
@@ -217,6 +223,7 @@ quiet stop
 assert_eq "$CALLS" $'hook\tstop\t--pid\t4242\tITER8_NO_INSTALL=1' 'stop argv is exact'
 assert_eq "$(<"$TMP/stop-stdin")" "$INPUT" 'stop pipes the hook input to the CLI'
 
+: > "$DATA/hooks.log"
 for EVENT in SessionStart UserPromptSubmit Stop; do
   INPUT="$(jq -cn --arg event "$EVENT" '{hook_event_name:$event}')"
   export ITER8_NO_INSTALL=1
@@ -226,6 +233,9 @@ for EVENT in SessionStart UserPromptSubmit Stop; do
   assert_eq "$RC" 2 "$EVENT wake returns 2"
   assert_eq "$OUT" '' "$EVENT wake stdout is empty"
   assert_eq "$ERR" "$POINTERS" "$EVENT wake relays stderr pointers"
+  if [ "$EVENT" = SessionStart ]; then
+    assert_log "$DATA" '' 'SessionStart pointer wake leaves hooks.log empty'
+  fi
 done
 unset ITER8_NO_INSTALL
 WAIT_SECONDS="$(printf '%s\n' "$CALLS" | jq -Rr 'split("\t") | .[index("--timeout-seconds") + 1]')"
@@ -437,7 +447,7 @@ for MODE in silent pointer leak stdout-wake; do
   assert_log "$DATA" "${EXPECTED_LOG//seconds=0/seconds=7}" "$CASE logs each retry's outcome and elapsed time"
 done
 
-for CODE in 5 1; do
+for CODE in 5 1 127; do
   new_owner_case
   case "$CODE" in
     5)
@@ -449,6 +459,11 @@ for CODE in 5 1; do
       EXIT_WAIT=3
       EXPECTED_CALLS="$TWO_RETRY_CALLS"
       EXPECTED_LOG="$FIRST_MISSED_RETRY"$'\n''wake retry 2 ended with exit 1 pid=4242'
+      ;;
+    127)
+      EXIT_WAIT=6
+      EXPECTED_CALLS="$FIVE_RETRY_CALLS"
+      EXPECTED_LOG="$FOUR_MISSED_RETRIES"$'\n''wake retry 5 ended with exit 127 pid=4242'
       ;;
   esac
   run_wake_retry env FAKE_ITER8_WAIT_EXIT="$EXIT_WAIT:$CODE" "$WAKE"
@@ -551,11 +566,18 @@ assert_log "$DATA" '' 'existing owner needs no registration log'
 new_owner_case
 normal_ancestry 42429
 INPUT='{"session_id":"json label","source":"fork","hook_event_name":"SessionStart"}'
-run_wake_retry env HOOK_TEST_ELAPSED=10 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" "$WAKE"
+run_wake_retry env HOOK_TEST_WAIT_SECONDS=2 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" "$WAKE"
 quiet 'wake registration from fork'
 FORK_WAIT_CALL="${WAIT_CALL/4242/42429}"
 assert_eq "$CALLS" "${FIVE_RETRY_CALLS//4242/42429}"$'\n'$'hook\tstart\t--pid\t42429\t--label\tsession env label\t--source\tresume\t--agent\tclaude\tITER8_NO_INSTALL=1'$'\n'"$FORK_WAIT_CALL" 'wake maps fork to resume when registering'
-assert_log "$DATA" "${WAKE_FALLBACK//pid=4242 seconds=0/pid=42429 seconds=10}"$'\n''wake registered pid=42429 source=resume' 'wake logs the elapsed seconds and full pid through retries and registers with the mapped fork source'
+FORK_FALLBACK='wake retry 1 of 5 owner missing at SessionStart pid=42429 seconds=4
+wake retry 2 of 5 owner missing at SessionStart pid=42429 seconds=6
+wake retry 3 of 5 owner missing at SessionStart pid=42429 seconds=8
+wake retry 4 of 5 owner missing at SessionStart pid=42429 seconds=10
+wake retry 5 of 5 owner missing at SessionStart pid=42429 seconds=12
+wake owner missing at SessionStart; registering pid=42429 seconds=12
+wake registered pid=42429 source=resume'
+assert_log "$DATA" "$FORK_FALLBACK" 'wake logs the elapsed seconds and full pid through retries and registers with the mapped fork source'
 normal_ancestry
 unset FAKE_ITER8_REGISTERED FAKE_ITER8_START
 
