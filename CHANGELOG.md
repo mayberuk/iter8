@@ -8,6 +8,8 @@ For earlier history, see the git tags.
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-22
+
 ### Fixed
 
 - The service starts when a folder page's folder has been deleted. It logs "folder not watched" for that page and watches the rest; before, one missing folder made every start fail.
