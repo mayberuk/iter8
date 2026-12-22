@@ -1013,6 +1013,41 @@ test("a restarted service rebinds its pages to the new pool, proxies them and wa
   )
 }, 60_000)
 
+test("a restarted service whose folder page lost its folder still starts, says so in its log and watches its other folders", async () => {
+  const home = await makeHome()
+  const session = sleeper(home)
+  const owner = await registerOwner(home, session.pid)
+  const gone = await openPage(home, "gone", owner)
+  const kept = await openPage(home, "kept", owner)
+  const first = await serviceStatus(home)
+  process.kill(first.pid, "SIGTERM")
+  await until(
+    "the first service to release its lock",
+    () => !existsSync(join(home.home, "service.lock")),
+    10_000,
+  )
+  await rm(gone.site, { recursive: true })
+
+  const started = await cli(home, ["rounds", "--json"])
+  expect(started.exitCode, started.stderr).toBe(0)
+  const log = await readFile(join(home.home, "service.log"), "utf8")
+  expect(log).not.toContain("start failed")
+  const warning = log
+    .split("\n")
+    .filter((line) => line.startsWith("{"))
+    .map((line) => JSON.parse(line) as { level: number; msg: string; root?: string })
+    .find((entry) => entry.msg === "folder not watched")
+  expect(warning).toMatchObject({ level: 40, root: gone.site })
+
+  const live = await connectLive(kept.access)
+  await writeFile(join(kept.site, "index.html"), "<!doctype html><title>kept</title><p>changed</p>")
+  await until(
+    "a reload after the kept folder changed",
+    () => live.messages.some((entry) => entry.message.type === "reload"),
+    10_000,
+  )
+}, 60_000)
+
 test("the compiled executable reports its own version and build and starts itself as the service", async () => {
   const { version } = JSON.parse(await readFile(join(REPO, "package.json"), "utf8"))
   const home = await makeHome()

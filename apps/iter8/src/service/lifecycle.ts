@@ -314,7 +314,17 @@ export async function runService(options: RunServiceOptions): Promise<void> {
       fetch,
     })
     pages.reassignPorts(server.ports)
-    for (const record of pages.list()) server.watchFolder(record)
+    for (const record of pages.list()) {
+      try {
+        server.watchFolder(record)
+      } catch (error) {
+        const { target } = record.page
+        logger.warn(
+          { err: error, page: record.page.id, root: target.kind === "folder" ? target.root : null },
+          "folder not watched",
+        )
+      }
+    }
 
     // The sweep never reports an owner stored as gone, so a service killed between marking an
     // owner gone and orphaning its rounds would leave them queued forever.
