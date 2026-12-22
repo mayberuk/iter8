@@ -24,6 +24,20 @@ POINTER_TWO='Review round R3 from ab · 1 note — run `iter8 show R3`'
 if [ -n "${FAKE_ITER8_REGISTERED:-}" ] && [ "${1:-}" = hook ]; then
   case "${2:-}" in
     wait)
+      WAIT_EXIT="${FAKE_ITER8_WAIT_EXIT:-}"
+      if [ -n "${FAKE_ITER8_OWNER_AFTER_WAITS:-}$WAIT_EXIT" ]; then
+        COUNT_FILE="$FAKE_ITER8_REGISTERED.wait-count"
+        COUNT=0
+        [ ! -f "$COUNT_FILE" ] || COUNT="$(<"$COUNT_FILE")"
+        COUNT=$((COUNT + 1))
+        printf '%s\n' "$COUNT" > "$COUNT_FILE" || exit 1
+        if [ "$COUNT" = "${WAIT_EXIT%%:*}" ]; then
+          exit "${WAIT_EXIT#*:}"
+        fi
+        if [ "$COUNT" = "${FAKE_ITER8_OWNER_AFTER_WAITS:-}" ]; then
+          : > "$FAKE_ITER8_REGISTERED" || exit 1
+        fi
+      fi
       if [ ! -e "$FAKE_ITER8_REGISTERED" ]; then
         printf 'No owner registered for pid %s\n' "${4:-}" >&2
         exit 3

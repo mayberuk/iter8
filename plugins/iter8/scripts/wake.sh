@@ -36,7 +36,35 @@ if [ "$CODE" -eq 3 ]; then
     iter8_log wake 'owner missing outside SessionStart'
     exit 0
   fi
-  iter8_log wake 'owner missing at SessionStart; registering'
+  # The 12 s total outlasts the synchronous start hook's 10 s timeout so it can register or be killed before wake falls back.
+  RETRY_DELAYS=(1 1 2 4 4)
+  RETRY=0
+  for DELAY in "${RETRY_DELAYS[@]}"; do
+    RETRY=$((RETRY + 1))
+    sleep "$DELAY"
+    wait_for_round
+    case "$CODE" in
+      3) iter8_log wake "retry $RETRY of ${#RETRY_DELAYS[@]} owner missing at SessionStart pid=$PID seconds=$SECONDS" ;;
+      0|2)
+        iter8_log wake "owner found on retry $RETRY pid=$PID seconds=$SECONDS"
+        break
+        ;;
+      *)
+        iter8_log wake "retry $RETRY ended with exit $CODE pid=$PID"
+        exit 0
+        ;;
+    esac
+  done
+fi
+if [ "$CODE" -eq 3 ]; then
+  # The retries outlast a short session, and a dead pid once registered is never marked gone.
+  case "$(ps -o stat= -p "$PID" 2>/dev/null)" in
+    ''|*Z*)
+      iter8_log wake "session exited before registration pid=$PID seconds=$SECONDS"
+      exit 0
+      ;;
+  esac
+  iter8_log wake "owner missing at SessionStart; registering pid=$PID seconds=$SECONDS"
   LABEL="${CLAUDE_CODE_SESSION_ID:-}"
   [ -n "$LABEL" ] || LABEL="$(hook_input_field session_id)"
   if [ -z "$LABEL" ]; then
@@ -49,9 +77,10 @@ if [ "$CODE" -eq 3 ]; then
   ITER8_NO_INSTALL=1 "$ROOT/bin/iter8" hook start --pid "$PID" --label "$LABEL" --source "$SOURCE" --agent claude > "$START" 2>/dev/null
   START_CODE=$?
   if [ "$START_CODE" -ne 0 ]; then
-    iter8_log wake "registration failed with exit $START_CODE"
+    iter8_log wake "registration failed with exit $START_CODE pid=$PID"
     exit 0
   fi
+  iter8_log wake "registered pid=$PID source=$SOURCE"
   POINTERS="$(filter_pointers < "$START")"
   if [ -n "$POINTERS" ]; then
     printf '%s\n' "$POINTERS" >&2
@@ -59,7 +88,7 @@ if [ "$CODE" -eq 3 ]; then
   fi
   wait_for_round
   if [ "$CODE" -eq 3 ]; then
-    iter8_log wake 'owner still missing after registration'
+    iter8_log wake "owner still missing after registration pid=$PID"
     exit 0
   fi
 fi
