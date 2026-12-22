@@ -318,6 +318,11 @@ mkdir -p "${INSTALLED%/*}/.install-lock"
 install_failure 76 'invalid lock path' 'cannot create install lock'
 
 new_case
+mkdir -p "${INSTALLED%/*}"
+ln -s "$CASE/nowhere" "${INSTALLED%/*}/.install-lock"
+install_failure 76 'dangling lock symlink' 'cannot create install lock'
+
+new_case
 mkdir -p "$INSTALLED"
 run env PATH="$CASE_PATH" "$LAUNCH"
 assert_eq "$RC" 76 'a directory at the binary path is refused'

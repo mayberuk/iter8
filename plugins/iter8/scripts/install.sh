@@ -42,7 +42,9 @@ cleanup() {
     remove_file "$TEMP/SHA256SUMS"
     rmdir "$TEMP" 2>/dev/null || :
   fi
-  [ "$REAP_HELD" -eq 0 ] || remove_file "$LOCK.reap" || :
+  if [ "$REAP_HELD" -eq 1 ] && [ "$( (read -r P < "$LOCK.reap" && printf '%s' "$P") 2>/dev/null)" = "$$" ]; then
+    remove_file "$LOCK.reap" || :
+  fi
   [ "$LOCK_HELD" -eq 0 ] || remove_file "$LOCK" || :
 }
 trap cleanup EXIT
@@ -80,7 +82,7 @@ take_lock() {
 }
 while ! take_lock; do
   # A second reaper must not remove a lock just acquired after stale cleanup.
-  if (set -C; : > "$LOCK.reap") 2>/dev/null; then
+  if create_exclusive "$LOCK.reap"; then
     REAP_HELD=1
     PID=""
     [ ! -f "$LOCK" ] || PID="$(<"$LOCK")"
@@ -93,7 +95,7 @@ while ! take_lock; do
   fi
   if [ ! -f "$LOCK" ]; then
     if take_lock; then break; fi
-    if [ -d "$LOCK" ] || [ ! -w "$RELEASE_DIR" ]; then
+    if [ -L "$LOCK" ] || [ -d "$LOCK" ] || [ ! -w "$RELEASE_DIR" ]; then
       fail 76 "cannot create install lock at $LOCK"
     fi
   fi
