@@ -1,7 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.3 — 2026-12-22
 
+- Pin iter8 v0.5.2: a service whose folder page lost its folder (a deleted temp directory, for example) still starts, logs "folder not watched" and keeps watching its other folders, instead of crashing on every start.
+- Two hooks installing the pinned release at once no longer both download it on systems whose `mkdir` is not exclusive, such as Ubuntu 26.04 with uutils coreutils 0.10; the second one used to fail with exit 76. The install lock is now a file created with the shell's noclobber.
+
+## 0.4.2 — 2026-12-22
+
+- Pin iter8 v0.5.1: the SessionStart hook gives up at once (exit 5, logged only when slow) when the service it starts exits before it is ready, instead of waiting until Claude Code kills it at 10 s, so a service that crashed on start no longer adds 10 s to every session start and resume.
 - The mod confirms round delivery only after submitting the prompt successfully.
 - The rounds skill opens pages in RuCode’s preview, asks the reviewer to paste the round ID if no turn arrives after Send, and uses JSON note resolutions to show round cards.
 

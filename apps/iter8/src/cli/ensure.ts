@@ -1,5 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs"
 import { PROTOCOL_VERSION, ServiceStatus } from "@iter8/protocol"
+import type { Subprocess } from "bun"
 import type { Iter8Paths } from "../home"
 import { compareVersions } from "../install/releases"
 import { BUILD, liveLockHolder, VERSION } from "../service/lifecycle"
@@ -59,7 +60,9 @@ async function drainOld(client: ControlClient, paths: Iter8Paths): Promise<void>
   }
 }
 
-function spawnService(paths: Iter8Paths, deps: EnsureDeps): void {
+type StartedService = Pick<Subprocess, "exitCode" | "signalCode">
+
+function spawnService(paths: Iter8Paths, deps: EnsureDeps): StartedService {
   mkdirSync(paths.home, { recursive: true, mode: 0o700 })
   const log = openSync(paths.log, "a", 0o600)
   try {
@@ -70,6 +73,7 @@ function spawnService(paths: Iter8Paths, deps: EnsureDeps): void {
       stdio: ["ignore", log, log],
     })
     child.unref()
+    return child
   } finally {
     closeSync(log)
   }
@@ -88,7 +92,7 @@ export async function ensureService(
   const client = controlClientFor(paths.controlSocket)
   let state = await probe(client)
   const deadline = Date.now() + READY_DEADLINE_MS
-  let spawned = false
+  let spawned: StartedService | null = null
   for (;;) {
     if (state === "current") return client
     if (!options.start) {
@@ -101,8 +105,14 @@ export async function ensureService(
     if (state === "mismatched") {
       await drainOld(client, paths)
     } else if (state === "unreachable" && !spawned && !liveLockHolder(paths.lock)) {
-      spawnService(paths, deps)
-      spawned = true
+      spawned = spawnService(paths, deps)
+    } else if (
+      state === "unreachable" &&
+      (spawned?.exitCode != null || spawned?.signalCode != null) &&
+      !liveLockHolder(paths.lock)
+    ) {
+      // A loser of the start race exits too, so only a lock nobody live holds means no service.
+      throw new Error(`The iter8 service exited before it was ready; see ${paths.log}`)
     }
     if (Date.now() > deadline) {
       throw new Error(

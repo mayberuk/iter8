@@ -210,7 +210,7 @@ assert_contains "$LOG" '--proto =https' 'curl refuses a redirect away from https
 printf -v DOWNLOAD_PREFIX '%q' "$ITER8_PLUGIN_DATA/releases/v9.9.9/.download."
 assert_contains "$LOG" "$DOWNLOAD_PREFIX" 'download directory is under the version data directory'
 assert_absent "$ITER8_PLUGIN_DATA/install-error" 'successful install clears an old failure'
-assert_absent "${INSTALLED%/*}/.lock" 'successful install releases the lock'
+assert_absent "${INSTALLED%/*}/.install-lock" 'successful install releases the lock'
 printf 'another old failure\n' > "$ITER8_PLUGIN_DATA/install-error"
 BEFORE="$LOG"
 run env PATH="$TOOLS" "$INSTALL"
@@ -253,7 +253,7 @@ assert_eq "$(<"$FAKE_ASSETS/iter8-darwin-arm64.count")" 1 'Darwin downloads one 
 new_case
 printf '\n' >> "$FAKE_ASSETS/iter8-linux-x64"
 install_failure 72 'asset checksum mismatch' SHA256SUMS
-assert_absent "${INSTALLED%/*}/.lock" 'checksum failure releases the lock'
+assert_absent "${INSTALLED%/*}/.install-lock" 'checksum failure releases the lock'
 
 new_case
 jq '.sha256["iter8-linux-x64"] = ("0" * 64)' "$PLUGIN/release.json" > "$CASE/pin.json"
@@ -314,9 +314,13 @@ printf '%s  iter8-linux-x64\n' "$LINUX_HASH" >> "$FAKE_ASSETS/SHA256SUMS"
 install_failure 72 'duplicate checksum entry' 'duplicate SHA256SUMS'
 
 new_case
-mkdir -p "${INSTALLED%/*}"
-printf 'not a directory\n' > "${INSTALLED%/*}/.lock"
+mkdir -p "${INSTALLED%/*}/.install-lock"
 install_failure 76 'invalid lock path' 'cannot create install lock'
+
+new_case
+mkdir -p "${INSTALLED%/*}"
+ln -s "$CASE/nowhere" "${INSTALLED%/*}/.install-lock"
+install_failure 76 'dangling lock symlink' 'cannot create install lock'
 
 new_case
 mkdir -p "$INSTALLED"
@@ -325,40 +329,82 @@ assert_eq "$RC" 76 'a directory at the binary path is refused'
 assert_contains "$(<"$ITER8_PLUGIN_DATA/install-error")" 'install path is a directory' 'invalid binary path records its reason'
 assert_eq "$(<"$FAKE_CURL_LOG")" '' 'invalid binary path does not download'
 
-new_case
-export FAKE_DELAY=1
-env PATH="$CASE_PATH" "$INSTALL" > "$CASE/first.out" 2> "$CASE/first.err" &
-FIRST=$!
-PIDS="$FIRST"
-env PATH="$CASE_PATH" "$INSTALL" > "$CASE/second.out" 2> "$CASE/second.err" &
-SECOND=$!
-PIDS="$PIDS $SECOND"
-wait "$FIRST"; FIRST_RC=$?
-wait "$SECOND"; SECOND_RC=$?
-PIDS=""
-assert_eq "$FIRST_RC" 0 'first concurrent install succeeds'
-assert_eq "$SECOND_RC" 0 'second concurrent install succeeds'
-assert_eq "$(<"$FAKE_ASSETS/iter8-linux-x64.count")" 1 'concurrent installs download the binary once'
-assert_absent "${INSTALLED%/*}/.lock" 'concurrent installs leave no lock'
+# uutils mkdir 0.10, the coreutils of the Ubuntu 26.04 runner image, lets two racers create one directory.
+mkdir -p "$TMP/racy-mkdir-tools"
+for TOOL_PATH in "$TOOLS"/*; do
+  [ "${TOOL_PATH##*/}" = mkdir ] || ln -s "$TOOL_PATH" "$TMP/racy-mkdir-tools/${TOOL_PATH##*/}"
+done
+printf '%s\n' '#!/usr/bin/env bash' "exec $(printf '%q' "$(command -v mkdir)") -p \"\$@\"" > "$TMP/racy-mkdir-tools/mkdir"
+chmod 755 "$TMP/racy-mkdir-tools/mkdir"
+for TOOLS_UNDER_TEST in "$TOOLS" "$TMP/racy-mkdir-tools"; do
+  LABEL='concurrent installs'
+  [ "$TOOLS_UNDER_TEST" = "$TOOLS" ] || LABEL='concurrent installs with a non-exclusive mkdir'
+  new_case
+  export FAKE_DELAY=1 FAKE_CURL_TRACE="$CASE/curl.trace"
+  env PATH="$CASE/fake-bin:$TOOLS_UNDER_TEST" "$INSTALL" > "$CASE/first.out" 2> "$CASE/first.err" &
+  FIRST=$!
+  PIDS="$FIRST"
+  env PATH="$CASE/fake-bin:$TOOLS_UNDER_TEST" "$INSTALL" > "$CASE/second.out" 2> "$CASE/second.err" &
+  SECOND=$!
+  PIDS="$PIDS $SECOND"
+  wait "$FIRST"; FIRST_RC=$?
+  wait "$SECOND"; SECOND_RC=$?
+  PIDS=""
+  assert_eq "$FIRST_RC" 0 "$LABEL: the first succeeds"
+  [ "$FIRST_RC" -eq 0 ] || printf '    first install stderr: %s\n' "$(<"$CASE/first.err")"
+  assert_eq "$SECOND_RC" 0 "$LABEL: the second succeeds"
+  [ "$SECOND_RC" -eq 0 ] || printf '    second install stderr: %s\n' "$(<"$CASE/second.err")"
+  COUNT="$(<"$FAKE_ASSETS/iter8-linux-x64.count")"
+  if [ "$FIRST_RC" -ne 0 ] || [ "$SECOND_RC" -ne 0 ] || [ "$COUNT" != 1 ]; then
+    printf '    installs: first pid %s, second pid %s\n' "$FIRST" "$SECOND"
+    printf '    curl calls:\n%s\n' "$(<"$FAKE_CURL_LOG")"
+    [ ! -r "$CASE/curl.trace" ] || printf '    curl trace:\n%s\n' "$(<"$CASE/curl.trace")"
+  fi
+  unset FAKE_CURL_TRACE
+  assert_eq "$COUNT" 1 "$LABEL: the binary downloads once"
+  assert_absent "${INSTALLED%/*}/.install-lock" "$LABEL: no lock is left"
+done
 
 new_case
-mkdir -p "${INSTALLED%/*}/.lock"
+mkdir -p "${INSTALLED%/*}"
 DEAD_PID="$(bash -c 'printf "%s" "$$"')"
-printf '%s\n' "$DEAD_PID" > "${INSTALLED%/*}/.lock/pid"
+printf '%s\n' "$DEAD_PID" > "${INSTALLED%/*}/.install-lock"
 run env PATH="$CASE_PATH" "$INSTALL"
 assert_eq "$RC" 0 'dead pid lock is reclaimed'
 assert_eq "$(<"$FAKE_ASSETS/iter8-linux-x64.count")" 1 'stale lock recovery downloads once'
 
 new_case
-mkdir -p "${INSTALLED%/*}/.lock"
-printf '%s\n' "$$" > "${INSTALLED%/*}/.lock/pid"
+mkdir -p "${INSTALLED%/*}"
+printf '%s\n' "$$" > "${INSTALLED%/*}/.install-lock"
 printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >> "$FAKE_SLEEP_LOG"' > "$CASE/fake-bin/sleep"
 chmod 755 "$CASE/fake-bin/sleep"
 export FAKE_SLEEP_LOG="$CASE/sleep.log"
 install_failure 75 'live lock timeout' '300 seconds'
 assert_eq "$(wc -l < "$FAKE_SLEEP_LOG" | tr -d ' ')" 300 'lock polls once per second for 300 seconds'
 assert_eq "$(<"$FAKE_CURL_LOG")" '' 'lock timeout does not call curl'
-assert_eq "$(<"${INSTALLED%/*}/.lock/pid")" "$$" 'lock timeout preserves the live owner lock'
+assert_eq "$(<"${INSTALLED%/*}/.install-lock")" "$$" 'lock timeout preserves the live owner lock'
+
+new_case
+mkdir -p "${INSTALLED%/*}"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >> "$FAKE_SLEEP_LOG"' > "$CASE/fake-bin/sleep"
+chmod 755 "$CASE/fake-bin/sleep"
+export FAKE_SLEEP_LOG="$CASE/sleep.log"
+run bash -c 'trap "" XFSZ; ulimit -f 0; exec env PATH="$1" "$2"' _ "$CASE_PATH" "$INSTALL"
+assert_eq "$RC" 76 'a lock whose pid cannot be written fails the install'
+assert_absent "$FAKE_SLEEP_LOG" 'a failed pid write does not wait for the lock'
+assert_absent "${INSTALLED%/*}/.install-lock" 'a failed pid write leaves no lock behind'
+assert_absent "${INSTALLED%/*}/.install-lock.reap" 'a failed pid write leaves no reap lock behind'
+
+new_case
+mkdir -p "${INSTALLED%/*}"
+printf '%s\n' "$(bash -c 'printf "%s" "$$"')" > "${INSTALLED%/*}/.install-lock"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >> "$FAKE_SLEEP_LOG"' > "$CASE/fake-bin/sleep"
+chmod 755 "$CASE/fake-bin/sleep"
+export FAKE_SLEEP_LOG="$CASE/sleep.log"
+run bash -c 'trap "" XFSZ; ulimit -f 0; exec env PATH="$1" "$2"' _ "$CASE_PATH" "$INSTALL"
+assert_eq "$RC" 76 'a reap guard whose pid cannot be written fails the install'
+assert_absent "$FAKE_SLEEP_LOG" 'a failed reap guard write does not wait for the lock'
+assert_absent "${INSTALLED%/*}/.install-lock.reap" 'a failed reap guard write leaves no reap guard behind'
 
 new_case
 run env PATH="$CASE_PATH" "$INSTALL"

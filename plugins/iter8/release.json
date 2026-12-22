@@ -1,8 +1,8 @@
 {
   "repo": "mayberuk/iter8",
-  "version": "0.5.0",
+  "version": "0.5.2",
   "sha256": {
-    "iter8-linux-x64": "02c0d894c671602aec6f615c0db617d6b63f7942b10ffbd43ba48f71cd6ad98e",
-    "iter8-darwin-arm64": "67a9af6240ba93893112479edc93ebef1315dc50851bdb03a72b6f4d6ba99265"
+    "iter8-linux-x64": "2bfd2af03d00a96b064b1aa066a7f047a97310adedce4d6def1fde9e65e5829a",
+    "iter8-darwin-arm64": "c024efecb8992d0702d055c7b6a7d625ddd43ccc5a129f5bdcb2ec09f4b6e90e"
   }
 }
