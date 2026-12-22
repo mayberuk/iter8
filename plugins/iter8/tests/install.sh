@@ -338,6 +338,8 @@ wait "$SECOND"; SECOND_RC=$?
 PIDS=""
 assert_eq "$FIRST_RC" 0 'first concurrent install succeeds'
 assert_eq "$SECOND_RC" 0 'second concurrent install succeeds'
+[ "$FIRST_RC" -eq 0 ] || printf '    first install stderr: %s\n' "$(<"$CASE/first.err")"
+[ "$SECOND_RC" -eq 0 ] || printf '    second install stderr: %s\n' "$(<"$CASE/second.err")"
 assert_eq "$(<"$FAKE_ASSETS/iter8-linux-x64.count")" 1 'concurrent installs download the binary once'
 assert_absent "${INSTALLED%/*}/.lock" 'concurrent installs leave no lock'
 
