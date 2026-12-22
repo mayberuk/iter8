@@ -650,6 +650,31 @@ for (const [name, args] of Object.entries(NON_STARTING_HOOKS)) {
   }, 60_000)
 }
 
+test("hook start fails fast, naming the log, when the service it starts exits before it is ready", async () => {
+  const home = await makeHome()
+  await mkdir(join(home.home, "iter8.db"), { recursive: true })
+  const began = Date.now()
+  const run = await cli(home, [
+    "hook",
+    "start",
+    "--pid",
+    PID,
+    "--label",
+    "session",
+    "--source",
+    "startup",
+    "--agent",
+    "claude",
+  ])
+  expect(Date.now() - began).toBeLessThan(4_000)
+  expect(run.exitCode).toBe(5)
+  expect(run.stderr).toContain(
+    `The iter8 service exited before it was ready; see ${join(home.home, "service.log")}`,
+  )
+  expect(await readFile(join(home.home, "service.log"), "utf8")).toContain("start failed")
+  expect(servicesIn(home.home)).toEqual([])
+}, 60_000)
+
 const versionPart = fc.nat({ max: 9 })
 const versionArbitrary = fc
   .tuple(versionPart, versionPart, versionPart)
