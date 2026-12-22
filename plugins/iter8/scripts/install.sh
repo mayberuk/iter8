@@ -11,7 +11,9 @@ TEMP=""
 LOCK=""
 LOCK_HELD=0
 
-remove_file() { [ ! -e "$1" ] || unlink "$1"; }
+remove_file() { unlink "$1" 2>/dev/null || [ ! -e "$1" ]; }
+# noclobber opens with O_EXCL; mkdir is not exclusive in uutils coreutils 0.10, which Ubuntu 26.04 ships.
+create_exclusive() { (set -C; printf '%s\n' "$$" > "$1") 2>/dev/null; }
 fail() {
   printf 'iter8: %s\n' "$2" >&2
   mkdir -p "$DATA" 2>/dev/null && printf '%s\n' "$2" > "$DATA/install-error"
@@ -39,10 +41,7 @@ cleanup() {
     remove_file "$TEMP/SHA256SUMS"
     rmdir "$TEMP" 2>/dev/null || :
   fi
-  if [ "$LOCK_HELD" -eq 1 ]; then
-    remove_file "$LOCK/pid"
-    rmdir "$LOCK" 2>/dev/null || :
-  fi
+  [ "$LOCK_HELD" -eq 0 ] || remove_file "$LOCK" || :
 }
 trap cleanup EXIT
 trap 'fail 76 "installation interrupted"' HUP INT TERM
@@ -67,29 +66,27 @@ RELEASE_DIR="$DATA/releases/v$VERSION"
 BIN="$RELEASE_DIR/iter8"
 [ ! -d "$BIN" ] || fail 76 "install path is a directory: $BIN"
 mkdir -p "$RELEASE_DIR" || fail 76 "cannot create release directory $RELEASE_DIR"
-LOCK="$RELEASE_DIR/.lock"
+LOCK="$RELEASE_DIR/.install-lock"
 POLL=0
-while ! mkdir "$LOCK" 2>/dev/null; do
+while ! create_exclusive "$LOCK"; do
   # A second reaper must not remove a lock just acquired after stale cleanup.
-  if mkdir "$LOCK.reap" 2>/dev/null; then
+  if create_exclusive "$LOCK.reap"; then
     PID=""
-    [ ! -r "$LOCK/pid" ] || PID="$(<"$LOCK/pid")"
+    [ ! -f "$LOCK" ] || PID="$(<"$LOCK")"
     if [[ "$PID" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$PID" 2>/dev/null; then
-      remove_file "$LOCK/pid"
-      rmdir "$LOCK" 2>/dev/null || :
+      remove_file "$LOCK" || :
     fi
-    rmdir "$LOCK.reap" 2>/dev/null || :
+    remove_file "$LOCK.reap" || :
   fi
-  if [ ! -d "$LOCK" ]; then
-    if mkdir "$LOCK" 2>/dev/null; then break; fi
-    [ -d "$LOCK" ] || fail 76 "cannot create install lock at $LOCK"
+  if [ ! -f "$LOCK" ]; then
+    if create_exclusive "$LOCK"; then break; fi
+    [ -f "$LOCK" ] || fail 76 "cannot create install lock at $LOCK"
   fi
   [ "$POLL" -lt 300 ] || fail 75 'lock wait exceeded 300 seconds'
   sleep 1 || fail 75 'cannot wait for the install lock'
   POLL=$((POLL + 1))
 done
 LOCK_HELD=1
-printf '%s\n' "$$" > "$LOCK/pid" || fail 76 'cannot write install lock pid'
 if [ -f "$BIN" ] && [ -x "$BIN" ]; then
   point_current
   remove_file "$DATA/install-error" || fail 76 'cannot clear install-error'

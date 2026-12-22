@@ -28,11 +28,11 @@ for NAME in "${PATTERNS[@]}"; do
   [ -f "$FAKE_ASSETS/$NAME" ] || exit 1
   if [ "$NAME" != SHA256SUMS ]; then
     COUNTER="$FAKE_ASSETS/$NAME.count"
-    while ! mkdir "$COUNTER.lock" 2>/dev/null; do sleep 1; done
+    while ! (set -C; : > "$COUNTER.lock") 2>/dev/null; do sleep 1; done
     COUNT=0
     [ ! -f "$COUNTER" ] || COUNT="$(<"$COUNTER")"
     printf '%s\n' "$((COUNT + 1))" > "$COUNTER"
-    rmdir "$COUNTER.lock" || exit 1
+    unlink "$COUNTER.lock" || exit 1
   fi
   cp "$FAKE_ASSETS/$NAME" "$DIR/$NAME" || exit 1
 done
