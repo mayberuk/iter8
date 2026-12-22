@@ -57,6 +57,11 @@ if [ "$CODE" -eq 3 ]; then
   done
 fi
 if [ "$CODE" -eq 3 ]; then
+  # The retries outlast a short session, and a dead pid once registered is never marked gone.
+  if ! ps -o ppid= -p "$PID" >/dev/null 2>&1; then
+    iter8_log wake "session exited before registration pid=$PID seconds=$SECONDS"
+    exit 0
+  fi
   iter8_log wake "owner missing at SessionStart; registering pid=$PID seconds=$SECONDS"
   LABEL="${CLAUDE_CODE_SESSION_ID:-}"
   [ -n "$LABEL" ] || LABEL="$(hook_input_field session_id)"

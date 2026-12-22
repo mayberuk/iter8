@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.4 — 2026-12-22
+
+- The SessionStart hook retries its first wait before registering the session itself, logs each miss with its elapsed time, and registers nothing for a session that exited in the meantime.
+
 ## 0.4.3 — 2026-12-22
 
 - Pin iter8 v0.5.2: a service whose folder page lost its folder (a deleted temp directory, for example) still starts, logs "folder not watched" and keeps watching its other folders, instead of crashing on every start.

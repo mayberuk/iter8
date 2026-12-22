@@ -397,6 +397,7 @@ mkdir "$TMP/wake-tools"
 cat > "$TMP/wake-tools/sleep" <<'EOF'
 #!/usr/bin/env bash
 printf 'sleep\t%s\n' "$@" >> "$FAKE_ITER8_LOG" || exit 1
+if [ -n "${SESSION_EXITS:-}" ]; then : > "$FAKE_PS_TABLE"; fi
 [[ "$#" -eq 1 && "$1" =~ ^[124]$ ]]
 EOF
 chmod +x "$TMP/wake-tools/sleep"
@@ -510,6 +511,13 @@ assert_eq "$CALLS" "$REGISTER_CALLS" 'missing owner retries five times, register
 if [ -f "$FAKE_ITER8_REGISTERED" ]; then pass 'wake creates the owner'; else fail 'wake creates the owner'; fi
 assert_log "$TMP/registration-start" "$WAKE_FALLBACK" 'wake logs all five misses before calling registration'
 assert_log "$DATA" "$WAKE_FALLBACK"$'\n'"$WAKE_REGISTERED" 'wake logs the missing owner and registers exactly once'
+
+new_owner_case
+run_wake_retry env SESSION_EXITS=1 "$WAKE"
+quiet 'wake for a session that exited during the retries'
+assert_eq "$(grep -c $'^hook\tstart' <<<"$CALLS")" 0 'wake registers nothing for an exited session'
+assert_contains "$(cat "$DATA/hooks.log")" 'wake session exited before registration pid=4242' 'wake logs why it did not register'
+normal_ancestry
 
 new_owner_case
 run_wake_retry env FAKE_ITER8_WAIT_EXIT=7:5 "$WAKE"
