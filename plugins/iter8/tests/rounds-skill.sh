@@ -52,7 +52,7 @@ check 'moving a page requires the user to ask' grep -Fq -- 'run `iter8 attach <P
 
 ROOT_ADDED="$(sed -n '/^## \[0\.5\.1\] - /,/^## \[/p' "$ROOT_CHANGELOG" | sed -n '/^### Added$/,/^### /p')"
 ROOT_FIXED="$(sed -n '/^## \[0\.5\.1\] - /,/^## \[/p' "$ROOT_CHANGELOG" | sed -n '/^### Fixed$/,/^### /p')"
-PLUGIN_UNRELEASED="$(sed -n '/^## Unreleased$/,/^## /p' "$PLUGIN_CHANGELOG")"
+PLUGIN_RELEASED="$(sed -n '/^## 0\.4\.2 — /,/^## /p' "$PLUGIN_CHANGELOG")"
 check '0.5.1 adds draft and draft-removed live events' grep -Fq -- '- Live `draft` and `draft-removed` events' <<< "$ROOT_ADDED"
 check '0.5.1 adds anchorOnly updates' grep -Fq -- '- An optional `anchorOnly: true` field' <<< "$ROOT_ADDED"
 check '0.5.1 fixes loss of the sixth hook round' grep -Fq -- 'leave the sixth and later rounds pending' <<< "$ROOT_FIXED"
@@ -60,8 +60,8 @@ check '0.5.1 fixes open dropping path, query and fragment' grep -Fq -- '- `iter8
 check '0.5.1 fixes open taking another live session’s page' grep -Fq -- 'refuses to take a page from another live session. Use `iter8 attach` to move it.' <<< "$ROOT_FIXED"
 check '0.5.1 fixes retried draft creates' grep -Fq -- 'same `idempotencyKey` returns the first draft' <<< "$ROOT_FIXED"
 check '0.5.1 fixes anchor updates overwriting draft comments' grep -Fq -- '- Anchor-only updates preserve the draft’s comment' <<< "$ROOT_FIXED"
-check 'plugin Unreleased records confirm-after-submit delivery' grep -Fq -- '- The mod confirms round delivery only after submitting the prompt successfully' <<< "$PLUGIN_UNRELEASED"
-check 'plugin Unreleased records the RuCode path' grep -Fq -- '- The rounds skill opens pages in RuCode’s preview' <<< "$PLUGIN_UNRELEASED"
+check 'plugin 0.4.2 records confirm-after-submit delivery' grep -Fq -- '- The mod confirms round delivery only after submitting the prompt successfully' <<< "$PLUGIN_RELEASED"
+check 'plugin 0.4.2 records the RuCode path' grep -Fq -- '- The rounds skill opens pages in RuCode’s preview' <<< "$PLUGIN_RELEASED"
 
 if command -v jq >/dev/null 2>&1; then
   FILTER="$(sed -n "s/.*iter8 show <ROUND> --json | jq '\([^']*\)'.*/\1/p" <<< "$STEP_ONE" | head -n 1)"
