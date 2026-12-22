@@ -1,5 +1,6 @@
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs"
 import { PROTOCOL_VERSION, ServiceStatus } from "@iter8/protocol"
+import type { Subprocess } from "bun"
 import type { Iter8Paths } from "../home"
 import { compareVersions } from "../install/releases"
 import { BUILD, liveLockHolder, VERSION } from "../service/lifecycle"
@@ -59,7 +60,9 @@ async function drainOld(client: ControlClient, paths: Iter8Paths): Promise<void>
   }
 }
 
-function spawnService(paths: Iter8Paths, deps: EnsureDeps): { readonly exitCode: number | null } {
+type StartedService = Pick<Subprocess, "exitCode" | "signalCode">
+
+function spawnService(paths: Iter8Paths, deps: EnsureDeps): StartedService {
   mkdirSync(paths.home, { recursive: true, mode: 0o700 })
   const log = openSync(paths.log, "a", 0o600)
   try {
@@ -89,7 +92,7 @@ export async function ensureService(
   const client = controlClientFor(paths.controlSocket)
   let state = await probe(client)
   const deadline = Date.now() + READY_DEADLINE_MS
-  let spawned: { readonly exitCode: number | null } | null = null
+  let spawned: StartedService | null = null
   for (;;) {
     if (state === "current") return client
     if (!options.start) {
@@ -105,7 +108,7 @@ export async function ensureService(
       spawned = spawnService(paths, deps)
     } else if (
       state === "unreachable" &&
-      spawned?.exitCode != null &&
+      (spawned?.exitCode != null || spawned?.signalCode != null) &&
       !liveLockHolder(paths.lock)
     ) {
       // A loser of the start race exits too, so only a lock nobody live holds means no service.

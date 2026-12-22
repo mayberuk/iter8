@@ -675,6 +675,26 @@ test("hook start fails fast, naming the log, when the service it starts exits be
   expect(servicesIn(home.home)).toEqual([])
 }, 60_000)
 
+test("a service killed by a signal before it is ready fails the command at once, naming the log", async () => {
+  const home = await makeHome()
+  const paths = resolvePaths(home.env)
+  const command = [process.execPath, "-e", 'process.kill(process.pid, "SIGKILL")']
+  const began = Date.now()
+  const error = await ensureService(
+    paths,
+    { spawn: Bun.spawn, env: home.env, command },
+    { start: true },
+  ).then(
+    () => null,
+    (failure: unknown) => failure,
+  )
+  expect(Date.now() - began).toBeLessThan(4_000)
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error).message).toBe(
+    `The iter8 service exited before it was ready; see ${paths.log}`,
+  )
+}, 60_000)
+
 const versionPart = fc.nat({ max: 9 })
 const versionArbitrary = fc
   .tuple(versionPart, versionPart, versionPart)
