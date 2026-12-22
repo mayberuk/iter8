@@ -326,7 +326,7 @@ assert_contains "$(<"$ITER8_PLUGIN_DATA/install-error")" 'install path is a dire
 assert_eq "$(<"$FAKE_CURL_LOG")" '' 'invalid binary path does not download'
 
 new_case
-export FAKE_DELAY=1
+export FAKE_DELAY=1 FAKE_CURL_TRACE="$CASE/curl.trace"
 env PATH="$CASE_PATH" "$INSTALL" > "$CASE/first.out" 2> "$CASE/first.err" &
 FIRST=$!
 PIDS="$FIRST"
@@ -340,6 +340,12 @@ assert_eq "$FIRST_RC" 0 'first concurrent install succeeds'
 [ "$FIRST_RC" -eq 0 ] || printf '    first install stderr: %s\n' "$(<"$CASE/first.err")"
 assert_eq "$SECOND_RC" 0 'second concurrent install succeeds'
 [ "$SECOND_RC" -eq 0 ] || printf '    second install stderr: %s\n' "$(<"$CASE/second.err")"
+if [ "$FIRST_RC" -ne 0 ] || [ "$SECOND_RC" -ne 0 ]; then
+  printf '    installs: first pid %s, second pid %s\n' "$FIRST" "$SECOND"
+  printf '    curl calls:\n%s\n' "$(<"$FAKE_CURL_LOG")"
+  [ ! -r "$CASE/curl.trace" ] || printf '    curl trace:\n%s\n' "$(<"$CASE/curl.trace")"
+fi
+unset FAKE_CURL_TRACE
 assert_eq "$(<"$FAKE_ASSETS/iter8-linux-x64.count")" 1 'concurrent installs download the binary once'
 assert_absent "${INSTALLED%/*}/.lock" 'concurrent installs leave no lock'
 

@@ -26,10 +26,15 @@ NAME="${URL#"$PREFIX"}"
 [ -f "$FAKE_ASSETS/$NAME" ] || exit 22
 if [ "$NAME" != SHA256SUMS ]; then
   COUNTER="$FAKE_ASSETS/$NAME.count"
+  trace() { [ -z "${FAKE_CURL_TRACE:-}" ] || printf '%s pid=%s ppid=%s %s\n' "$EPOCHREALTIME" "$$" "$PPID" "$1" >> "$FAKE_CURL_TRACE"; }
+  trace "counter wait"
   while ! mkdir "$COUNTER.lock" 2>/dev/null; do sleep 1; done
+  trace "counter held"
   COUNT=0
   [ ! -f "$COUNTER" ] || COUNT="$(<"$COUNTER")"
   printf '%s\n' "$((COUNT + 1))" > "$COUNTER"
-  rmdir "$COUNTER.lock" || exit 1
+  trace "counter wrote $((COUNT + 1))"
+  rmdir "$COUNTER.lock" || { trace "counter release failed"; exit 1; }
+  trace "counter released"
 fi
 cp "$FAKE_ASSETS/$NAME" "$OUTPUT"
