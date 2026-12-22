@@ -380,6 +380,16 @@ assert_eq "$(<"$FAKE_CURL_LOG")" '' 'lock timeout does not call curl'
 assert_eq "$(<"${INSTALLED%/*}/.install-lock")" "$$" 'lock timeout preserves the live owner lock'
 
 new_case
+mkdir -p "${INSTALLED%/*}"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >> "$FAKE_SLEEP_LOG"' > "$CASE/fake-bin/sleep"
+chmod 755 "$CASE/fake-bin/sleep"
+export FAKE_SLEEP_LOG="$CASE/sleep.log"
+run bash -c 'trap "" XFSZ; ulimit -f 0; exec env PATH="$1" "$2"' _ "$CASE_PATH" "$INSTALL"
+assert_eq "$RC" 75 'a lock whose pid cannot be written is waited on, not taken'
+assert_absent "${INSTALLED%/*}/.install-lock" 'a failed pid write leaves no lock behind'
+assert_absent "${INSTALLED%/*}/.install-lock.reap" 'a failed pid write leaves no reap lock behind'
+
+new_case
 run env PATH="$CASE_PATH" "$INSTALL"
 assert_eq "$(readlink "$ITER8_PLUGIN_DATA/current")" "$INSTALLED" 'install points current at the installed release'
 

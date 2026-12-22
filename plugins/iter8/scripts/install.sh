@@ -10,10 +10,11 @@ DATA="${ITER8_PLUGIN_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/iter8-claude-plu
 TEMP=""
 LOCK=""
 LOCK_HELD=0
+REAP_HELD=0
 
 remove_file() { unlink "$1" 2>/dev/null || [ ! -e "$1" ]; }
 # noclobber opens with O_EXCL; mkdir is not exclusive in uutils coreutils 0.10, which Ubuntu 26.04 ships.
-create_exclusive() { (set -C; printf '%s\n' "$$" > "$1") 2>/dev/null; }
+create_exclusive() { (set -C; exec 3> "$1" || exit 1; printf '%s\n' "$$" >&3 || { unlink "$1"; exit 1; }) 2>/dev/null; }
 fail() {
   printf 'iter8: %s\n' "$2" >&2
   mkdir -p "$DATA" 2>/dev/null && printf '%s\n' "$2" > "$DATA/install-error"
@@ -41,6 +42,7 @@ cleanup() {
     remove_file "$TEMP/SHA256SUMS"
     rmdir "$TEMP" 2>/dev/null || :
   fi
+  [ "$REAP_HELD" -eq 0 ] || remove_file "$LOCK.reap" || :
   [ "$LOCK_HELD" -eq 0 ] || remove_file "$LOCK" || :
 }
 trap cleanup EXIT
@@ -70,17 +72,22 @@ LOCK="$RELEASE_DIR/.install-lock"
 POLL=0
 while ! create_exclusive "$LOCK"; do
   # A second reaper must not remove a lock just acquired after stale cleanup.
-  if create_exclusive "$LOCK.reap"; then
+  if (set -C; : > "$LOCK.reap") 2>/dev/null; then
+    REAP_HELD=1
     PID=""
     [ ! -f "$LOCK" ] || PID="$(<"$LOCK")"
-    if [[ "$PID" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$PID" 2>/dev/null; then
+    # Re-reading the pid keeps a lock taken after the dead owner released it.
+    if [[ "$PID" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$PID" 2>/dev/null && [ "$(<"$LOCK")" = "$PID" ]; then
       remove_file "$LOCK" || :
     fi
     remove_file "$LOCK.reap" || :
+    REAP_HELD=0
   fi
   if [ ! -f "$LOCK" ]; then
     if create_exclusive "$LOCK"; then break; fi
-    [ -f "$LOCK" ] || fail 76 "cannot create install lock at $LOCK"
+    if [ -e "$LOCK" ] && [ ! -f "$LOCK" ] || [ ! -w "$RELEASE_DIR" ]; then
+      fail 76 "cannot create install lock at $LOCK"
+    fi
   fi
   [ "$POLL" -lt 300 ] || fail 75 'lock wait exceeded 300 seconds'
   sleep 1 || fail 75 'cannot wait for the install lock'
