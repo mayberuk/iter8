@@ -666,7 +666,8 @@ test("hook start fails fast, naming the log, when the service it starts exits be
     "--agent",
     "claude",
   ])
-  expect(Date.now() - began).toBeLessThan(4_000)
+  // Two Bun start-ups, the CLI and the service it spawns, count against this bound.
+  expect(Date.now() - began).toBeLessThan(10_000)
   expect(run.exitCode).toBe(5)
   expect(run.stderr).toContain(
     `The iter8 service exited before it was ready; see ${join(home.home, "service.log")}`,
