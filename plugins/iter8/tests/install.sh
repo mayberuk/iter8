@@ -396,6 +396,17 @@ assert_absent "${INSTALLED%/*}/.install-lock" 'a failed pid write leaves no lock
 assert_absent "${INSTALLED%/*}/.install-lock.reap" 'a failed pid write leaves no reap lock behind'
 
 new_case
+mkdir -p "${INSTALLED%/*}"
+printf '%s\n' "$(bash -c 'printf "%s" "$$"')" > "${INSTALLED%/*}/.install-lock"
+printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >> "$FAKE_SLEEP_LOG"' > "$CASE/fake-bin/sleep"
+chmod 755 "$CASE/fake-bin/sleep"
+export FAKE_SLEEP_LOG="$CASE/sleep.log"
+run bash -c 'trap "" XFSZ; ulimit -f 0; exec env PATH="$1" "$2"' _ "$CASE_PATH" "$INSTALL"
+assert_eq "$RC" 76 'a reap guard whose pid cannot be written fails the install'
+assert_absent "$FAKE_SLEEP_LOG" 'a failed reap guard write does not wait for the lock'
+assert_absent "${INSTALLED%/*}/.install-lock.reap" 'a failed reap guard write leaves no reap guard behind'
+
+new_case
 run env PATH="$CASE_PATH" "$INSTALL"
 assert_eq "$(readlink "$ITER8_PLUGIN_DATA/current")" "$INSTALLED" 'install points current at the installed release'
 

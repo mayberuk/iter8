@@ -73,16 +73,16 @@ mkdir -p "$RELEASE_DIR" || fail 76 "cannot create release directory $RELEASE_DIR
 LOCK="$RELEASE_DIR/.install-lock"
 POLL=0
 take_lock() {
-  create_exclusive "$LOCK"
+  create_exclusive "$1"
   case $? in
     0) return 0 ;;
     2) fail 76 'cannot write install lock pid' ;;
   esac
   return 1
 }
-while ! take_lock; do
+while ! take_lock "$LOCK"; do
   # A second reaper must not remove a lock just acquired after stale cleanup.
-  if create_exclusive "$LOCK.reap"; then
+  if take_lock "$LOCK.reap"; then
     REAP_HELD=1
     PID=""
     [ ! -f "$LOCK" ] || PID="$(<"$LOCK")"
@@ -94,7 +94,7 @@ while ! take_lock; do
     REAP_HELD=0
   fi
   if [ ! -f "$LOCK" ]; then
-    if take_lock; then break; fi
+    if take_lock "$LOCK"; then break; fi
     if [ -L "$LOCK" ] || [ -d "$LOCK" ] || [ ! -w "$RELEASE_DIR" ]; then
       fail 76 "cannot create install lock at $LOCK"
     fi
