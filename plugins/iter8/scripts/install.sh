@@ -10,8 +10,11 @@ DATA="${ITER8_PLUGIN_DATA:-${XDG_DATA_HOME:-$HOME/.local/share}/iter8-claude-plu
 TEMP=""
 LOCK=""
 LOCK_HELD=0
+REAP_HELD=0
 
-remove_file() { [ ! -e "$1" ] || unlink "$1"; }
+remove_file() { unlink "$1" 2>/dev/null || [ ! -e "$1" ]; }
+# noclobber opens with O_EXCL; mkdir is not exclusive in uutils coreutils 0.10, which Ubuntu 26.04 ships.
+create_exclusive() { (set -C; exec 3> "$1" || exit 1; printf '%s\n' "$$" >&3 || { unlink "$1"; exit 2; }) 2>/dev/null; }
 fail() {
   printf 'iter8: %s\n' "$2" >&2
   mkdir -p "$DATA" 2>/dev/null && printf '%s\n' "$2" > "$DATA/install-error"
@@ -39,10 +42,10 @@ cleanup() {
     remove_file "$TEMP/SHA256SUMS"
     rmdir "$TEMP" 2>/dev/null || :
   fi
-  if [ "$LOCK_HELD" -eq 1 ]; then
-    remove_file "$LOCK/pid"
-    rmdir "$LOCK" 2>/dev/null || :
+  if [ "$REAP_HELD" -eq 1 ] && [ "$( (read -r P < "$LOCK.reap" && printf '%s' "$P") 2>/dev/null)" = "$$" ]; then
+    remove_file "$LOCK.reap" || :
   fi
+  [ "$LOCK_HELD" -eq 0 ] || remove_file "$LOCK" || :
 }
 trap cleanup EXIT
 trap 'fail 76 "installation interrupted"' HUP INT TERM
@@ -67,29 +70,41 @@ RELEASE_DIR="$DATA/releases/v$VERSION"
 BIN="$RELEASE_DIR/iter8"
 [ ! -d "$BIN" ] || fail 76 "install path is a directory: $BIN"
 mkdir -p "$RELEASE_DIR" || fail 76 "cannot create release directory $RELEASE_DIR"
-LOCK="$RELEASE_DIR/.lock"
+LOCK="$RELEASE_DIR/.install-lock"
 POLL=0
-while ! mkdir "$LOCK" 2>/dev/null; do
+take_lock() {
+  create_exclusive "$1"
+  case $? in
+    0) return 0 ;;
+    2) fail 76 'cannot write install lock pid' ;;
+  esac
+  return 1
+}
+while ! take_lock "$LOCK"; do
   # A second reaper must not remove a lock just acquired after stale cleanup.
-  if mkdir "$LOCK.reap" 2>/dev/null; then
+  # Set before the attempt so a signal mid-create still cleans up; cleanup checks the pid.
+  REAP_HELD=1
+  if take_lock "$LOCK.reap"; then
     PID=""
-    [ ! -r "$LOCK/pid" ] || PID="$(<"$LOCK/pid")"
-    if [[ "$PID" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$PID" 2>/dev/null; then
-      remove_file "$LOCK/pid"
-      rmdir "$LOCK" 2>/dev/null || :
+    [ ! -f "$LOCK" ] || PID="$(<"$LOCK")"
+    # Re-reading the pid keeps a lock taken after the dead owner released it.
+    if [[ "$PID" =~ ^[1-9][0-9]*$ ]] && ! kill -0 "$PID" 2>/dev/null && [ "$(<"$LOCK")" = "$PID" ]; then
+      remove_file "$LOCK" || :
     fi
-    rmdir "$LOCK.reap" 2>/dev/null || :
+    remove_file "$LOCK.reap" || :
   fi
-  if [ ! -d "$LOCK" ]; then
-    if mkdir "$LOCK" 2>/dev/null; then break; fi
-    [ -d "$LOCK" ] || fail 76 "cannot create install lock at $LOCK"
+  REAP_HELD=0
+  if [ ! -f "$LOCK" ]; then
+    if take_lock "$LOCK"; then break; fi
+    if [ -L "$LOCK" ] || [ -d "$LOCK" ] || [ ! -w "$RELEASE_DIR" ]; then
+      fail 76 "cannot create install lock at $LOCK"
+    fi
   fi
   [ "$POLL" -lt 300 ] || fail 75 'lock wait exceeded 300 seconds'
   sleep 1 || fail 75 'cannot wait for the install lock'
   POLL=$((POLL + 1))
 done
 LOCK_HELD=1
-printf '%s\n' "$$" > "$LOCK/pid" || fail 76 'cannot write install lock pid'
 if [ -f "$BIN" ] && [ -x "$BIN" ]; then
   point_current
   remove_file "$DATA/install-error" || fail 76 'cannot clear install-error'
