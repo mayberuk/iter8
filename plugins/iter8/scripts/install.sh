@@ -82,8 +82,9 @@ take_lock() {
 }
 while ! take_lock "$LOCK"; do
   # A second reaper must not remove a lock just acquired after stale cleanup.
+  # Set before the attempt so a signal mid-create still cleans up; cleanup checks the pid.
+  REAP_HELD=1
   if take_lock "$LOCK.reap"; then
-    REAP_HELD=1
     PID=""
     [ ! -f "$LOCK" ] || PID="$(<"$LOCK")"
     # Re-reading the pid keeps a lock taken after the dead owner released it.
@@ -91,8 +92,8 @@ while ! take_lock "$LOCK"; do
       remove_file "$LOCK" || :
     fi
     remove_file "$LOCK.reap" || :
-    REAP_HELD=0
   fi
+  REAP_HELD=0
   if [ ! -f "$LOCK" ]; then
     if take_lock "$LOCK"; then break; fi
     if [ -L "$LOCK" ] || [ -d "$LOCK" ] || [ ! -w "$RELEASE_DIR" ]; then
