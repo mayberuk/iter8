@@ -8,6 +8,8 @@ For earlier history, see the git tags.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-22
+
 ### Added
 
 - Live `draft` and `draft-removed` events notify every connected client on a page when a draft is created, updated or deleted.
