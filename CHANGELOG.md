@@ -8,6 +8,8 @@ For earlier history, see the git tags.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-22
+
 ### Added
 
 - Live `draft` and `draft-removed` events notify every connected client on a page when a draft is created, updated or deleted.
@@ -15,6 +17,7 @@ For earlier history, see the git tags.
 
 ### Fixed
 
+- `iter8 hook start` fails at once with exit 5 when the service it starts exits before it is ready, instead of waiting 30 s. Claude Code kills the SessionStart hook at 10 s, so a service that crashed on start added 10 s to every session start and resume.
 - Hooks that return up to five round pointers leave the sixth and later rounds pending for the next call.
 - `iter8 open` preserves the requested path, query and fragment in the URL it prints.
 - `iter8 open` refuses to take a page from another live session. Use `iter8 attach` to move it.

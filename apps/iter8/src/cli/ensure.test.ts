@@ -650,6 +650,52 @@ for (const [name, args] of Object.entries(NON_STARTING_HOOKS)) {
   }, 60_000)
 }
 
+test("hook start fails fast, naming the log, when the service it starts exits before it is ready", async () => {
+  const home = await makeHome()
+  await mkdir(join(home.home, "iter8.db"), { recursive: true })
+  const began = Date.now()
+  const run = await cli(home, [
+    "hook",
+    "start",
+    "--pid",
+    PID,
+    "--label",
+    "session",
+    "--source",
+    "startup",
+    "--agent",
+    "claude",
+  ])
+  // Two Bun start-ups, the CLI and the service it spawns, count against this bound.
+  expect(Date.now() - began).toBeLessThan(10_000)
+  expect(run.exitCode).toBe(5)
+  expect(run.stderr).toContain(
+    `The iter8 service exited before it was ready; see ${join(home.home, "service.log")}`,
+  )
+  expect(await readFile(join(home.home, "service.log"), "utf8")).toContain("start failed")
+  expect(servicesIn(home.home)).toEqual([])
+}, 60_000)
+
+test("a service killed by a signal before it is ready fails the command at once, naming the log", async () => {
+  const home = await makeHome()
+  const paths = resolvePaths(home.env)
+  const command = [process.execPath, "-e", 'process.kill(process.pid, "SIGKILL")']
+  const began = Date.now()
+  const error = await ensureService(
+    paths,
+    { spawn: Bun.spawn, env: home.env, command },
+    { start: true },
+  ).then(
+    () => null,
+    (failure: unknown) => failure,
+  )
+  expect(Date.now() - began).toBeLessThan(4_000)
+  expect(error).toBeInstanceOf(Error)
+  expect((error as Error).message).toBe(
+    `The iter8 service exited before it was ready; see ${paths.log}`,
+  )
+}, 60_000)
+
 const versionPart = fc.nat({ max: 9 })
 const versionArbitrary = fc
   .tuple(versionPart, versionPart, versionPart)
