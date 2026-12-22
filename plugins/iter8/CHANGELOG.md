@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.2 — 2026-12-22
 
+- Pin iter8 v0.5.1: the SessionStart hook returns at once with "service unavailable" when the service it starts exits before it is ready, instead of waiting until Claude Code kills it at 10 s, so a service that crashed on start no longer adds 10 s to every session start and resume.
 - The mod confirms round delivery only after submitting the prompt successfully.
 - The rounds skill opens pages in RuCode’s preview, asks the reviewer to paste the round ID if no turn arrives after Send, and uses JSON note resolutions to show round cards.
 
