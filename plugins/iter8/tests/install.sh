@@ -344,6 +344,7 @@ if [ "$FIRST_RC" -ne 0 ] || [ "$SECOND_RC" -ne 0 ]; then
   printf '    installs: first pid %s, second pid %s\n' "$FIRST" "$SECOND"
   printf '    curl calls:\n%s\n' "$(<"$FAKE_CURL_LOG")"
   [ ! -r "$CASE/curl.trace" ] || printf '    curl trace:\n%s\n' "$(<"$CASE/curl.trace")"
+  ! command -v ps >/dev/null 2>&1 || printf '    kill watchdogs still running:\n%s\n' "$(ps -eo pid=,pgid=,ppid=,args= 2>/dev/null | grep -F 'kill -9' | grep -v grep)"
 fi
 unset FAKE_CURL_TRACE
 assert_eq "$(<"$FAKE_ASSETS/iter8-linux-x64.count")" 1 'concurrent installs download the binary once'
