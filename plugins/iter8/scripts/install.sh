@@ -14,7 +14,7 @@ REAP_HELD=0
 
 remove_file() { unlink "$1" 2>/dev/null || [ ! -e "$1" ]; }
 # noclobber opens with O_EXCL; mkdir is not exclusive in uutils coreutils 0.10, which Ubuntu 26.04 ships.
-create_exclusive() { (set -C; exec 3> "$1" || exit 1; printf '%s\n' "$$" >&3 || { unlink "$1"; exit 1; }) 2>/dev/null; }
+create_exclusive() { (set -C; exec 3> "$1" || exit 1; printf '%s\n' "$$" >&3 || { unlink "$1"; exit 2; }) 2>/dev/null; }
 fail() {
   printf 'iter8: %s\n' "$2" >&2
   mkdir -p "$DATA" 2>/dev/null && printf '%s\n' "$2" > "$DATA/install-error"
@@ -70,7 +70,15 @@ BIN="$RELEASE_DIR/iter8"
 mkdir -p "$RELEASE_DIR" || fail 76 "cannot create release directory $RELEASE_DIR"
 LOCK="$RELEASE_DIR/.install-lock"
 POLL=0
-while ! create_exclusive "$LOCK"; do
+take_lock() {
+  create_exclusive "$LOCK"
+  case $? in
+    0) return 0 ;;
+    2) fail 76 'cannot write install lock pid' ;;
+  esac
+  return 1
+}
+while ! take_lock; do
   # A second reaper must not remove a lock just acquired after stale cleanup.
   if (set -C; : > "$LOCK.reap") 2>/dev/null; then
     REAP_HELD=1
@@ -84,8 +92,8 @@ while ! create_exclusive "$LOCK"; do
     REAP_HELD=0
   fi
   if [ ! -f "$LOCK" ]; then
-    if create_exclusive "$LOCK"; then break; fi
-    if [ -e "$LOCK" ] && [ ! -f "$LOCK" ] || [ ! -w "$RELEASE_DIR" ]; then
+    if take_lock; then break; fi
+    if [ -d "$LOCK" ] || [ ! -w "$RELEASE_DIR" ]; then
       fail 76 "cannot create install lock at $LOCK"
     fi
   fi

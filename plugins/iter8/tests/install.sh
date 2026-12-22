@@ -385,7 +385,8 @@ printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "$*" >> "$FAKE_SLEEP_LOG"' > 
 chmod 755 "$CASE/fake-bin/sleep"
 export FAKE_SLEEP_LOG="$CASE/sleep.log"
 run bash -c 'trap "" XFSZ; ulimit -f 0; exec env PATH="$1" "$2"' _ "$CASE_PATH" "$INSTALL"
-assert_eq "$RC" 75 'a lock whose pid cannot be written is waited on, not taken'
+assert_eq "$RC" 76 'a lock whose pid cannot be written fails the install'
+assert_absent "$FAKE_SLEEP_LOG" 'a failed pid write does not wait for the lock'
 assert_absent "${INSTALLED%/*}/.install-lock" 'a failed pid write leaves no lock behind'
 assert_absent "${INSTALLED%/*}/.install-lock.reap" 'a failed pid write leaves no reap lock behind'
 
