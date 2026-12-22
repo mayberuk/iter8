@@ -520,6 +520,11 @@ assert_contains "$(cat "$DATA/hooks.log")" 'wake session exited before registrat
 normal_ancestry
 
 new_owner_case
+run_wake_retry env FAKE_PS_STAT=Z "$WAKE"
+quiet 'wake for a session that exited and was not reaped'
+assert_eq "$(grep -c $'^hook\tstart' <<<"$CALLS")" 0 'wake registers nothing for a zombie session'
+
+new_owner_case
 run_wake_retry env FAKE_ITER8_WAIT_EXIT=7:5 "$WAKE"
 quiet 'wake wait exits 5 after successful registration'
 assert_eq "$CALLS" "$REGISTER_CALLS" 'wake waits once after successful registration even if that wait fails'

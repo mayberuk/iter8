@@ -7,6 +7,7 @@ while read -r PID PARENT COMM; do
     case "$2" in
       ppid=) printf ' %s\n' "$PARENT" ;;
       comm=) printf ' %s\n' "$COMM" ;;
+      stat=) printf '%s\n' "${FAKE_PS_STAT:-S}" ;;
       *) exit 1 ;;
     esac
     exit 0
