@@ -27,7 +27,8 @@
     "release": "bun scripts/release.ts",
     "test:suite": "bun test --parallel=${ITER8_TEST_WORKERS:-16} --timeout 120000 --path-ignore-patterns=\"**/*.budget.test.ts\" --path-ignore-patterns=\"plugins/**\"",
     "test:budget": "bun test --timeout 120000 .budget.test.",
-    "check:ci": "bun run typecheck && bun run lint && bun run knip && bun run depcruise && bun run test:suite && bun run test:plugin"
+    "check:static": "bun run typecheck && bun run lint && bun run knip && bun run depcruise && bun run test:plugin",
+    "check:ci": "bun run check:static && bun run test:suite"
   },
   "dependencies": {
     "@hono/zod-validator": "0.9.1",

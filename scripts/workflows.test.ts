@@ -26,6 +26,7 @@ const workflowSchema = z.object({
       needs: z.union([z.string(), z.array(z.string())]).optional(),
       permissions: z.record(z.string(), z.string()).optional(),
       env: z.record(z.string(), z.string()).optional(),
+      if: z.string().optional(),
       steps: z.array(stepSchema),
     }),
   ),
@@ -107,30 +108,63 @@ test("CI runs on main pushes and pull requests, cancelling superseded runs", asy
   })
 })
 
-test("CI installs frozen dependencies and builds before the gate without budgets, one test worker per core", async () => {
-  const workflow = await readWorkflow("ci")
-  const runs = workflow.jobs.check?.steps.map(({ run }) => run)
-  if (!runs) throw new Error("CI check job is missing")
-  const install = runs.indexOf("bun install --frozen-lockfile")
-  const build = runs.indexOf("bun run build")
-  const check = runs.indexOf("ITER8_TEST_WORKERS=$(nproc) bun run check:ci")
-  expect(install).toBeGreaterThanOrEqual(0)
-  expect(build).toBeGreaterThan(install)
-  expect(check).toBeGreaterThan(build)
-  expect(runs).toContain("bun run setup:browsers --with-deps")
+test("CI splits the release gate into static checks and test shards, one test worker per core", async () => {
+  const { jobs } = await readWorkflow("ci")
+  const runs = (name: string) => jobs[name]?.steps.flatMap(({ run }) => run ?? []) ?? []
+  expect(runs("static")).toEqual(["bun install --frozen-lockfile", "bun run check:static"])
+  expect(runs("test")).toEqual([
+    "bun install --frozen-lockfile",
+    "bun run setup:browsers --with-deps",
+    "bun run build",
+    `ITER8_TEST_WORKERS=$(nproc) bun run test:suite --shard=\${{ matrix.shard }}/\${{ strategy.job-total }}`,
+  ])
+  const release = (await readWorkflow("release")).jobs.check?.steps.map(({ run }) => run)
+  expect(release?.at(-1)).toBe("ITER8_TEST_WORKERS=$(nproc) bun run check:ci")
 })
 
-test("CI restores the Bun install cache and the Playwright browsers, keyed on the lockfile, before installing", async () => {
-  const steps = (await readWorkflow("ci")).jobs.check?.steps ?? []
-  const cacheIndex = steps.findIndex(({ uses }) => uses?.startsWith("actions/cache@"))
-  expect(cacheIndex).toBeGreaterThanOrEqual(0)
-  expect(cacheIndex).toBeLessThan(
-    steps.findIndex(({ run }) => run === "bun install --frozen-lockfile"),
+test("the required check needs every other CI job and runs even when one fails or is skipped", async () => {
+  const { jobs } = await readWorkflow("ci")
+  const { check, ...others } = jobs
+  expect(check?.if).toBe("always()")
+  expect([check?.needs].flat().sort()).toEqual(Object.keys(others).sort())
+})
+
+async function judge(needs: Record<string, unknown>) {
+  const step = findStep(
+    (await readWorkflow("ci")).jobs.check?.steps ?? [],
+    "Require every job the plan asked for",
   )
-  const inputs = steps[cacheIndex]?.with
-  expect(String(inputs?.path)).toContain("~/.cache/ms-playwright")
-  expect(String(inputs?.path)).toContain("~/.bun/install/cache")
-  expect(String(inputs?.key)).toContain("hashFiles('bun.lock')")
+  return (await inScratch((dir) => runStep(dir, step, { NEEDS: JSON.stringify(needs) }))).exitCode
+}
+
+test("the required check accepts skipped tests only when the plan said they were not needed", async () => {
+  const needs = (test: string, tests?: string, plan = "success") => ({
+    plan: { result: plan, outputs: tests === undefined ? {} : { tests } },
+    static: { result: "success", outputs: {} },
+    test: { result: test, outputs: {} },
+  })
+  expect(await judge(needs("success", "true"))).toBe(0)
+  expect(await judge(needs("skipped", "false"))).toBe(0)
+  expect(await judge(needs("skipped", "true"))).not.toBe(0)
+  expect(await judge(needs("skipped", undefined, "failure"))).not.toBe(0)
+  expect(await judge(needs("failure", "true"))).not.toBe(0)
+  expect(await judge(needs("cancelled", "false"))).not.toBe(0)
+})
+
+test("every CI job restores what it installs, and only the jobs that install browsers share their cache", async () => {
+  for (const [name, { steps }] of Object.entries((await readWorkflow("ci")).jobs)) {
+    const install = steps.findIndex(({ run }) => run === "bun install --frozen-lockfile")
+    if (install === -1) continue
+    const cacheIndex = steps.findIndex(({ uses }) => uses?.startsWith("actions/cache@"))
+    expect(cacheIndex, name).toBeGreaterThanOrEqual(0)
+    expect(cacheIndex, name).toBeLessThan(install)
+    const inputs = steps[cacheIndex]?.with
+    const usesBrowsers = steps.some(({ run }) => run?.startsWith("bun run setup:browsers"))
+    expect(String(inputs?.path)).toContain("~/.bun/install/cache")
+    expect(String(inputs?.path).includes("~/.cache/ms-playwright"), name).toBe(usesBrowsers)
+    expect(String(inputs?.key).startsWith("deps-static-"), name).toBe(!usesBrowsers)
+    expect(String(inputs?.key)).toContain("hashFiles('bun.lock')")
+  }
 })
 
 test("release runs only for v* tags, never cancels, and waits for checks and macOS verification", async () => {
@@ -144,10 +178,9 @@ test("release runs only for v* tags, never cancels, and waits for checks and mac
   expect(workflow.jobs.macos?.needs).toBe("build")
   expect(workflow.jobs.publish?.needs).toEqual(["build", "macos"])
   expect(workflow.jobs.macos?.["runs-on"]).toBe("macos-latest")
-  expect(workflow.jobs.check?.steps).toEqual((await readWorkflow("ci")).jobs.check?.steps)
 })
 
-test("both workflows default to read-only contents; only publish and pin-plugin widen it", async () => {
+test("both workflows default to read-only contents; only publish, pin-plugin and CI's status write widen it", async () => {
   expect((await readWorkflow("ci")).permissions).toEqual({ contents: "read" })
   const release = await readWorkflow("release")
   expect(release.permissions).toEqual({ contents: "read" })
@@ -155,9 +188,13 @@ test("both workflows default to read-only contents; only publish and pin-plugin 
     .filter(([, job]) => job.permissions)
     .map(([name]) => name)
   expect(widened.sort()).toEqual(["pin-plugin", "publish"])
-  for (const job of Object.values((await readWorkflow("ci")).jobs)) {
-    expect(job.permissions).toBeUndefined()
-  }
+  const ci = Object.entries((await readWorkflow("ci")).jobs)
+  const ciWrites = ci.flatMap(([name, job]) =>
+    Object.entries(job.permissions ?? {})
+      .filter(([, access]) => access === "write")
+      .map(([scope]) => `${name} ${scope}`),
+  )
+  expect(ciWrites).toEqual(["check statuses"])
 })
 
 test("publish attests exactly RELEASE_ASSETS after verifying checksums and before releasing", async () => {
@@ -245,6 +282,7 @@ for (const name of ["ci", "release"]) {
     const workflow = await readWorkflow(name)
     for (const [jobName, job] of Object.entries(workflow.jobs)) {
       if (jobName === "pin-plugin") continue
+      if (name === "ci" && ["plan", "check"].includes(jobName)) continue
       const bunSteps = job.steps.filter(({ uses }) => uses?.startsWith("oven-sh/setup-bun@"))
       expect(bunSteps.length, jobName).toBe(1)
       expect(bunSteps[0]?.with?.["bun-version"], jobName).toBe("1.4.2")
