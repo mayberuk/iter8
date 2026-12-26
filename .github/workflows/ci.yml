@@ -13,8 +13,53 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  plan:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: read
+    outputs:
+      tests: ${{ steps.plan.outputs.tests }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/plan.sh | tee -a "$GITHUB_OUTPUT"
+
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          # Not the shards' key: whichever job saves first wins, and this one has no browsers.
+          key: deps-static-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: deps-static-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - run: bun run check:static
+
+  test:
+    needs: plan
+    if: needs.plan.outputs.tests == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -35,4 +80,33 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run setup:browsers --with-deps
       - run: bun run build
-      - run: ITER8_TEST_WORKERS=$(nproc) bun run check:ci
+      - run: ITER8_TEST_WORKERS=$(nproc) bun run test:suite --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+  # The one check the branch ruleset requires. It must be always(), not !cancelled():
+  # a skipped required check counts as passed.
+  check:
+    if: always()
+    needs: [plan, static, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - name: Require every job the plan asked for
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
+          jq -e '.plan.outputs.tests as $tests | all(to_entries[]; .value.result == "success"
+            or (.key == "test" and .value.result == "skipped" and $tests == "false"))' <<<"$NEEDS" >/dev/null
+      # Forks and dependabot get a read-only token, so main runs in full after their merges.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        with:
+          persist-credentials: false
+      - name: Record the tested tree
+        if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: bash .github/scripts/tested-tree.sh record
