@@ -338,6 +338,7 @@ test.skipIf(unbindable !== null)(
       expect(first.hint).toBe(`Opened in the browser on ${LAPTOP}.`)
       const before = await laptopSockets(devhost.service.home)
       expect(before).toHaveLength(1)
+      await laptop.navigated()
 
       await laptop.linkDown()
       const lost = await laptop.lineAfter(up + 1, new RegExp(`^Lost ${HOST}: `), CONNECT_MS)
