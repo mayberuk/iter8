@@ -672,7 +672,7 @@ test("a send naming a note that is not a draft of this page answers 404 and stor
   expect(t.snapshot()).toEqual(before)
 })
 
-test("send refuses an unpaired page, a stale generation and a gone owner, and stores nothing", async () => {
+test("send refuses an unpaired page and a stale generation, and stores nothing", async () => {
   const t = await setup()
   t.owners.pairPage(t.larkspur.page.id, t.ownerA)
   const draft = await createDraft(t, "larkspur draft")
@@ -694,27 +694,28 @@ test("send refuses an unpaired page, a stale generation and a gone owner, and st
   expect(staleGeneration).toBe(PairingGeneration.parse(1))
   expect(t.snapshot()).toEqual(before)
 
-  t.starts.delete(sessionA.pid)
-  expect(t.owners.state(t.ownerA)).toEqual({ status: "gone", reason: "crashed" })
-  const goneBefore = t.snapshot()
-  const gone = await t.call(R.send, { body: sendBody([draft.id], 1) })
-  expect(gone.status).toBe(200)
-  expect(R.send.response.parse(await gone.json())).toEqual({
-    outcome: "refused",
-    reason: "session-gone",
-    pairing: Pairing.parse({
-      owner: t.ownerA,
-      agent: "claude",
-      process: sessionA,
-      cwd: "/a",
-      generation: 1,
-      state: { status: "gone", reason: "crashed" },
-      relabelPending: false,
-      listener: "none",
-    }),
-  })
-  expect(t.snapshot()).toEqual(goneBefore)
   expect(live.sent).toEqual([])
+})
+
+test("send to a gone owner stores the round as orphaned, shows it on the page and wakes nobody", async () => {
+  const t = await setup()
+  t.owners.pairPage(t.larkspur.page.id, t.ownerA)
+  const draft = await createDraft(t, "larkspur draft")
+  const live = t.socket(t.larkspur)
+  const waiting = t.waiters.arm(t.ownerA, 60_000)
+  t.starts.delete(sessionA.pid)
+
+  const response = await t.call(R.send, { body: sendBody([draft.id], 1) })
+  const result = R.send.response.parse(await response.json())
+  if (result.outcome !== "accepted") throw new Error(`Send refused: ${result.reason}`)
+  const { round } = result
+  expect(round).toMatchObject({ owner: t.ownerA, state: { stage: "orphaned" } })
+  expect(round.notes.map((note) => note.id)).toEqual([draft.id])
+  expect(live.sent).toEqual([{ type: "round", round }])
+  expect(t.deps.inbox.round(round.id)).toEqual(round)
+  expect(t.waiters.isArmed(t.ownerA)).toBe(true)
+  t.waiters.cancelAll()
+  expect(await waiting).toBe("cancelled")
 })
 
 test("attach to a live session re-pairs only the calling page and requeues its rounds", async () => {

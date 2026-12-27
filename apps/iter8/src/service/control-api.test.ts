@@ -1243,6 +1243,223 @@ describe("a session resumed in a new process", () => {
   })
 })
 
+describe("a round sent to a session that has ended", () => {
+  const pid = 4821
+  const label = "larkspur-session"
+
+  async function start(
+    t: ReturnType<typeof setup>,
+    { pid: from = pid, source = "startup" }: { pid?: number; source?: string } = {},
+  ) {
+    if (!t.starts.has(from)) t.starts.set(from, `linux:1:${from}`)
+    const body = { pid: from, label, source, agent: "claude", cwd: projectRoot }
+    const response = await t.post("/hook/start", body)
+    expect(response.status).toBe(200)
+    const result = (await response.json()) as { pairing: Pairing; pointers: RoundPointer[] }
+    return {
+      owner: result.pairing.owner,
+      state: result.pairing.state,
+      told: result.pointers.map(({ roundId }) => roundId),
+    }
+  }
+
+  const end = async (t: ReturnType<typeof setup>) => {
+    expect((await t.post("/hook/end", { pid, label, reason: "other" })).status).toBe(200)
+  }
+
+  const stageOf = (t: ReturnType<typeof setup>, id: RoundId) => t.inbox.round(id)?.state.stage
+
+  async function endedPage(t: ReturnType<typeof setup>) {
+    const session = await t.startSession(pid, label)
+    const { page } = await t.openServer(session)
+    await end(t)
+    return { session, page }
+  }
+
+  test("is told to the same process when it registers again, with every round kept in order", async () => {
+    const t = setup()
+    const { session, page } = await endedPage(t)
+    const first = t.sendRound(page.id, "Tighten the card padding")
+    const second = t.sendRound(page.id, "Align the header")
+    expect([stageOf(t, first.id), stageOf(t, second.id)]).toEqual(["orphaned", "orphaned"])
+    const messages = t.socket(page.id)
+
+    const back = await start(t, { source: "resume" })
+
+    expect(back).toEqual({
+      owner: session.ownerId,
+      state: { status: "live" },
+      told: [first.id, second.id],
+    })
+    expect(t.inbox.round(first.id)?.notes.map((note) => note.body)).toEqual([
+      "Tighten the card padding",
+    ])
+    expect(t.inbox.round(second.id)?.notes.map((note) => note.body)).toEqual(["Align the header"])
+    const stages = (id: RoundId) =>
+      messages.flatMap((message) =>
+        message.type === "round" && message.round.id === id ? [message.round.state.stage] : [],
+      )
+    expect(stages(first.id)).toEqual(["queued", "announced"])
+    expect(stages(second.id)).toEqual(["queued", "announced"])
+  })
+
+  test("a round queued before the end is told again to the same process, and a claimed one is not", async () => {
+    const t = setup()
+    const session = await t.startSession(pid, label)
+    const { page } = await t.openServer(session)
+    const claimed = t.sendRound(page.id, "Tighten the card padding")
+    const told = t.sendRound(page.id, "Align the header")
+    await t.post("/hook/prompt", { pid })
+    await t.post("/show", { round: claimed.id, identities: session.identities, owner: null })
+    await end(t)
+
+    expect((await start(t)).told).toEqual([told.id])
+    expect(stageOf(t, claimed.id)).toBe("claimed")
+  })
+
+  test("a failed requeue leaves the owner gone and its round orphaned", async () => {
+    const t = setup()
+    const { session, page } = await endedPage(t)
+    const round = t.sendRound(page.id, "Tighten the card padding")
+    t.db.run(
+      `CREATE TRIGGER stop_requeue BEFORE UPDATE OF state_json ON rounds
+       BEGIN SELECT RAISE(ABORT, 'stopped'); END`,
+    )
+    const logged = spyOn(console, "error").mockImplementation(() => {})
+    const body = { pid, label, source: "resume", agent: "claude", cwd: projectRoot }
+    expect((await t.post("/hook/start", body)).status).toBe(500)
+    logged.mockRestore()
+    expect(t.owners.state(session.ownerId).status).toBe("gone")
+    expect(stageOf(t, round.id)).toBe("orphaned")
+
+    t.db.run("DROP TRIGGER stop_requeue")
+    expect((await start(t)).told).toEqual([round.id])
+  })
+
+  test("a clear of a live session leaves a round it was already told about announced", async () => {
+    const t = setup()
+    const session = await t.startSession(pid, label)
+    const { page } = await t.openServer(session)
+    const round = t.sendRound(page.id, "Tighten the card padding")
+    await t.post("/hook/prompt", { pid })
+
+    expect((await start(t, { source: "clear" })).told).toEqual([])
+    expect(t.inbox.round(round.id)?.state).not.toHaveProperty("requeuedAt")
+  })
+
+  test("is told to the process that takes the session over, in order", async () => {
+    const t = setup()
+    const { page } = await endedPage(t)
+    const rounds = [t.sendRound(page.id, "one").id, t.sendRound(page.id, "two").id]
+    t.starts.delete(pid)
+    const taken = await start(t, { pid: 5000, source: "resume" })
+    expect(taken.told).toEqual(rounds)
+    expect(rounds.map((id) => t.inbox.round(id)?.owner)).toEqual([taken.owner, taken.owner])
+  })
+
+  test("moves in order to the session the page is attached to, and never back", async () => {
+    const t = setup()
+    const { page } = await endedPage(t)
+    const rounds = [t.sendRound(page.id, "one").id, t.sendRound(page.id, "two").id]
+    const other = await t.startSession(6000, "meadow-session")
+    const attached = await t.post("/attach", {
+      page: page.id,
+      identities: other.identities,
+      owner: null,
+    })
+    expect(attached.status).toBe(200)
+    expect(t.inbox.pending(other.ownerId, other.label).map(({ roundId }) => roundId)).toEqual(
+      rounds,
+    )
+    expect((await start(t)).told).toEqual([])
+    expect(rounds.map((id) => t.inbox.round(id)?.owner)).toEqual([other.ownerId, other.ownerId])
+  })
+
+  test("show on the command line prints its notes and does not mark it delivered", async () => {
+    const t = setup()
+    const { page } = await endedPage(t)
+    const round = t.sendRound(page.id, "Tighten the card padding")
+    const messages = t.socket(page.id)
+
+    const response = await t.post("/show", { round: round.id, identities: [], owner: null })
+
+    const shown = ShowResult.parse(await response.json())
+    expect(shown.round.stage).toBe("orphaned")
+    expect(shown.notes.map((note) => note.authored.body)).toEqual(["Tighten the card padding"])
+    expect(t.inbox.round(round.id)?.state).toEqual(round.state)
+    expect(messages).toEqual([{ type: "round", round }])
+    expect((await start(t)).told).toEqual([round.id])
+  })
+
+  test("property: no round is lost, and none counts as delivered before an agent was told of it", async () => {
+    const step = fc.constantFrom("send", "end", "back", "take-over", "attach", "prompt", "show")
+    await fc.assert(
+      fc.asyncProperty(fc.array(step, { maxLength: 25 }), async (steps) => {
+        const t = setup()
+        const session = await t.startSession(pid, label)
+        const { page } = await t.openServer(session)
+        const sent: RoundId[] = []
+        const told = new Set<RoundId>()
+        let current = pid
+        let currentLabel = label
+        let nextPid = 5000
+        const begin = async (from: number, source: string) => {
+          if (!t.starts.has(from)) t.starts.set(from, `linux:1:${from}`)
+          const response = await t.post("/hook/start", {
+            pid: from,
+            label: currentLabel,
+            source,
+            agent: "claude",
+            cwd: projectRoot,
+          })
+          expect(response.status).toBe(200)
+          const body = (await response.json()) as { pointers: RoundPointer[] }
+          for (const { roundId } of body.pointers) told.add(roundId)
+        }
+        for (const next of steps) {
+          if (next === "send") sent.push(t.sendRound(page.id, `note ${sent.length}`).id)
+          else if (next === "end")
+            await t.post("/hook/end", { pid: current, label: currentLabel, reason: "other" })
+          else if (next === "back") await begin(current, "startup")
+          else if (next === "take-over") {
+            await t.post("/hook/end", { pid: current, label: currentLabel, reason: "other" })
+            t.starts.delete(current)
+            current = nextPid++
+            await begin(current, "resume")
+          } else if (next === "attach") {
+            current = nextPid++
+            currentLabel = `session-${current}`
+            const other = await t.startSession(current, currentLabel)
+            const request = { page: page.id, identities: other.identities, owner: null }
+            expect((await t.post("/attach", request)).status).toBe(200)
+          } else if (next === "prompt") {
+            const response = await t.post("/hook/prompt", { pid: current })
+            const body = (await response.json()) as { pointers: RoundPointer[] }
+            for (const { roundId } of body.pointers) told.add(roundId)
+          } else {
+            const last = sent.at(-1)
+            if (last && t.inbox.round(last)?.state.stage === "orphaned")
+              await t.post("/show", { round: last, identities: [], owner: null })
+          }
+
+          const owner = t.pages.get(page.id)?.page.pairing?.owner
+          if (!owner) throw new Error("The page lost its owner")
+          const gone = t.owners.state(owner).status === "gone"
+          expect(t.inbox.summaries({ pageId: page.id }).map(({ id }) => id)).toEqual(sent)
+          for (const [index, id] of sent.entries()) {
+            const round = t.inbox.round(id)
+            expect(round?.notes.map((note) => note.body)).toEqual([`note ${index}`])
+            expect(round?.owner).toBe(owner)
+            expect(round?.state.stage === "orphaned").toBe(gone)
+            if (!told.has(id)) expect(["queued", "orphaned"]).toContain(round?.state.stage ?? "")
+          }
+        }
+      }),
+      { numRuns: 60 },
+    )
+  })
+})
+
 describe("hook routes", () => {
   test("agent claude from hook start reaches its pairing, status, live sessions and note author", async () => {
     const t = setup()

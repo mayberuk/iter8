@@ -56,7 +56,10 @@ export type Inbox = {
   summaries(filter: { ownerId?: OwnerId; pageId?: PageId }): RoundSummary[]
   orphanFor(ownerId: OwnerId): Round[]
   requeuePage(pageId: PageId, ownerId: OwnerId): Round[]
-  /** Moves every round and the conversation to a new owner; unclaimed rounds are queued again. */
+  /**
+   * Moves every round and the conversation to a new owner; unclaimed rounds are queued again, and
+   * so are those `to` itself left when it was gone.
+   */
   takeOver(from: OwnerId[], to: OwnerId): Round[]
   /** Rounds still waiting for their owner to take them: queued or announced. */
   unclaimedCount(): number
@@ -288,9 +291,7 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
       if (request.generation !== pairing.generation) {
         return { outcome: "refused", reason: "stale-generation", pairing }
       }
-      if (deps.ownerState(pairing.owner).status === "gone") {
-        return { outcome: "refused", reason: "session-gone", pairing }
-      }
+      const gone = deps.ownerState(pairing.owner).status === "gone"
 
       const noteIds = [...new Set(request.noteIds)]
       for (const noteId of noteIds) {
@@ -302,9 +303,10 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
       const roundId = `R${nextSequence(db, "round_seq")}`
       const queuedAt = at()
       const state = RoundState.parse({
-        stage: "queued",
+        stage: gone ? "orphaned" : "queued",
         queuedAt,
         idempotencyKey: request.idempotencyKey,
+        ...(gone && { orphanedAt: queuedAt }),
       })
       db.query(
         "INSERT INTO rounds (id, page_id, owner_id, state_json, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -460,7 +462,8 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
 
     takeOver: db.transaction((from: OwnerId[], to: OwnerId): Round[] => {
       conversation.takeOver(from, to)
-      return from.flatMap((ownerId) => {
+      const own = requeue("owner_id", to, to)
+      const moved = from.flatMap((ownerId) => {
         const requeued = requeue("owner_id", ownerId, to)
         const claimed = roundsWhere("owner_id = ?", ownerId).flatMap((row) => {
           writeState.run(row.state_json, to, row.id)
@@ -469,6 +472,7 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
         db.query("UPDATE announcements SET owner_id = ? WHERE owner_id = ?").run(to, ownerId)
         return [...requeued, ...claimed]
       })
+      return [...own, ...moved]
     }),
 
     unclaimedCount() {
