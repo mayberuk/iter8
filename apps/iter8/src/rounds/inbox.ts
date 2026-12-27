@@ -56,7 +56,8 @@ export type Inbox = {
   summaries(filter: { ownerId?: OwnerId; pageId?: PageId }): RoundSummary[]
   orphanFor(ownerId: OwnerId): Round[]
   requeuePage(pageId: PageId, ownerId: OwnerId): Round[]
-  requeueOwner(ownerId: OwnerId): Round[]
+  /** Moves every round and the conversation to a new owner; unclaimed rounds are queued again. */
+  takeOver(from: OwnerId[], to: OwnerId): Round[]
   /** Rounds still waiting for their owner to take them: queued or announced. */
   unclaimedCount(): number
 }
@@ -457,9 +458,18 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
       return requeue("page_id", pageId, ownerId)
     }),
 
-    requeueOwner: db.transaction((ownerId: OwnerId): Round[] =>
-      requeue("owner_id", ownerId, ownerId),
-    ),
+    takeOver: db.transaction((from: OwnerId[], to: OwnerId): Round[] => {
+      conversation.takeOver(from, to)
+      return from.flatMap((ownerId) => {
+        const requeued = requeue("owner_id", ownerId, to)
+        const claimed = roundsWhere("owner_id = ?", ownerId).flatMap((row) => {
+          writeState.run(row.state_json, to, row.id)
+          return readRound(row.id) ?? []
+        })
+        db.query("UPDATE announcements SET owner_id = ? WHERE owner_id = ?").run(to, ownerId)
+        return [...requeued, ...claimed]
+      })
+    }),
 
     unclaimedCount() {
       return (

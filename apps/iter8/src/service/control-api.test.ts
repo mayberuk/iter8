@@ -23,10 +23,13 @@ import {
   OwnerId,
   type PageId,
   PageToken,
+  type Pairing,
   PairingGeneration,
   PairResult,
   PROTOCOL_VERSION,
   type Round,
+  type RoundId,
+  type RoundPointer,
   RoundsResult,
   ServerMessage,
   ServiceStatus,
@@ -916,88 +919,216 @@ describe("send-now hook pointers", () => {
 })
 
 describe("a session resumed in a new process", () => {
-  async function resume(t: ReturnType<typeof setup>, oldPid: number, pid: number, label: string) {
+  const oldPid = 4821
+  const newPid = 5000
+  const label = "larkspur-session"
+  const LEASE_MS = 60_000
+
+  async function resume(t: ReturnType<typeof setup>) {
     t.starts.delete(oldPid)
-    t.starts.set(pid, `linux:1:${pid}`)
+    t.starts.set(newPid, `linux:1:${newPid}`)
     const response = await t.post("/hook/start", {
-      pid,
+      pid: newPid,
       label,
       source: "resume",
       agent: "claude",
       cwd: projectRoot,
     })
     expect(response.status).toBe(200)
-    return (await response.json()) as { pairing: { owner: string }; pointers: unknown[] }
+    const body = (await response.json()) as { pairing: Pairing; pointers: RoundPointer[] }
+    return { owner: body.pairing.owner, pairing: body.pairing, pointers: body.pointers }
   }
 
-  test("a wait left by the old process is cancelled and takes no round", async () => {
+  const offer = async (t: ReturnType<typeof setup>, owner: OwnerId) => {
+    const response = await t.app.request(
+      `${AGENT_ROUTES.wait.path}?owner=${owner}&timeoutSeconds=1&delivery=confirm`,
+    )
+    const { deliveries = [] } = (await response.json()) as {
+      deliveries?: { pointer: RoundPointer }[]
+    }
+    return deliveries.map(({ pointer }) => pointer.roundId)
+  }
+
+  const prompt = async (t: ReturnType<typeof setup>, pid: number) => {
+    const response = await t.post("/hook/prompt", { pid })
+    return ((await response.json()) as { pointers: RoundPointer[] }).pointers.map(
+      ({ roundId }) => roundId,
+    )
+  }
+
+  const confirm = (t: ReturnType<typeof setup>, owner: OwnerId, rounds: RoundId[]) =>
+    t.post(AGENT_ROUTES.delivered.path, { owner, rounds })
+
+  // The start hook reports five rounds at most, so the sixth waits for the next prompt.
+  const sendSix = (t: ReturnType<typeof setup>, pageId: PageId) =>
+    ["one", "two", "three", "four", "five", "six"].map((body) => t.sendRound(pageId, body).id)
+
+  test("a wait left by the old process takes no round", async () => {
     const t = setup()
-    const old = await t.startSession(4821, "larkspur-session")
+    const old = await t.startSession(oldPid, label)
     const { page } = await t.openServer(old)
-    const stale = t.app.request(`/hook/wait?pid=${old.pid}&timeoutSeconds=30`)
+    const stale = t.app.request(`/hook/wait?pid=${oldPid}&timeoutSeconds=1`)
     await until("the wait to arm", () => t.waiters.isArmed(old.ownerId))
 
-    const resumed = await resume(t, old.pid, 5000, old.label)
-    expect(resumed.pairing.owner).toBe(old.ownerId)
-    expect(await (await stale).json()).toEqual({ outcome: "cancelled" })
-
+    const resumed = await resume(t)
     const round = t.sendRound(page.id, "Tighten the card padding")
-    const next = await t.app.request("/hook/wait?pid=5000&timeoutSeconds=0")
+    t.waiters.wake(old.ownerId)
+    expect(await (await stale).json()).toEqual({ outcome: "timeout" })
+
+    const next = await t.app.request(`/hook/wait?pid=${newPid}&timeoutSeconds=0`)
     expect(await next.json()).toEqual({
       outcome: "woken",
       pointers: [{ roundId: round.id, pageId: page.id, noteCount: 1 }],
     })
+    expect(t.inbox.round(round.id)?.owner).toBe(resumed.owner)
   })
 
   test("a round the old process was told about and never claimed is told again", async () => {
     const t = setup()
-    const old = await t.startSession(4821, "larkspur-session")
+    const old = await t.startSession(oldPid, label)
     const { page } = await t.openServer(old)
     const round = t.sendRound(page.id, "Tighten the card padding")
-    await t.post("/hook/prompt", { pid: old.pid })
-    expect(t.inbox.round(round.id)?.state.stage).toBe("announced")
+    expect(await prompt(t, oldPid)).toEqual([round.id])
 
-    const resumed = await resume(t, old.pid, 5000, old.label)
-    expect(resumed.pointers).toEqual([{ roundId: round.id, pageId: page.id, noteCount: 1 }])
+    const { pointers } = await resume(t)
+    expect(pointers).toEqual([{ roundId: round.id, pageId: page.id, noteCount: 1 }])
   })
 
   test("a round the old mod was offered and never confirmed is told at once", async () => {
     const t = setup()
-    const old = await t.startSession(4821, "larkspur-session")
+    const old = await t.startSession(oldPid, label)
     const { page } = await t.openServer(old)
     const round = t.sendRound(page.id, "Tighten the card padding")
-    const offered = await t.app.request(
-      `${AGENT_ROUTES.wait.path}?owner=${old.ownerId}&timeoutSeconds=1&delivery=confirm`,
-    )
-    expect(await offered.json()).toMatchObject({ outcome: "deliver" })
+    expect(await offer(t, old.ownerId)).toEqual([round.id])
 
-    const resumed = await resume(t, old.pid, 5000, old.label)
-    expect(resumed.pointers).toEqual([{ roundId: round.id, pageId: page.id, noteCount: 1 }])
+    const { pointers } = await resume(t)
+    expect(pointers).toEqual([{ roundId: round.id, pageId: page.id, noteCount: 1 }])
   })
 
-  test("the old mod's late confirmation does not use up a round the new process never got", async () => {
+  test("the old mod's late confirmation is refused and uses up no round", async () => {
     const t = setup()
-    const old = await t.startSession(4821, "larkspur-session")
+    const old = await t.startSession(oldPid, label)
     const { page } = await t.openServer(old)
-    const rounds = ["one", "two", "three", "four", "five", "six"].map((body) =>
-      t.sendRound(page.id, body),
-    )
-    const offered = await t.app.request(
-      `${AGENT_ROUTES.wait.path}?owner=${old.ownerId}&timeoutSeconds=1&delivery=confirm`,
-    )
-    expect(await offered.json()).toMatchObject({ outcome: "deliver" })
+    const rounds = sendSix(t, page.id)
+    expect(await offer(t, old.ownerId)).toEqual(rounds)
 
-    // The start hook reports five rounds at most, so the sixth waits for the next prompt.
-    const resumed = await resume(t, old.pid, 5000, old.label)
-    expect(resumed.pointers).toHaveLength(5)
-    await t.post(AGENT_ROUTES.delivered.path, {
-      owner: old.ownerId,
-      rounds: rounds.map((round) => round.id),
+    expect((await resume(t)).pointers).toHaveLength(5)
+    expect((await confirm(t, old.ownerId, rounds)).status).toBe(409)
+    expect(await prompt(t, newPid)).toEqual(rounds.slice(5))
+  })
+
+  test.each([false, true])(
+    "an old confirmation leaves a round offered to the new mod and not submitted (old hook had told it: %p)",
+    async (oldHookTold) => {
+      let time = 0
+      const t = setup(() => time)
+      const old = await t.startSession(oldPid, label)
+      const { page } = await t.openServer(old)
+      const rounds = sendSix(t, page.id)
+      expect(await offer(t, old.ownerId)).toEqual(rounds)
+      if (oldHookTold) {
+        time += LEASE_MS
+        expect([...(await prompt(t, oldPid)), ...(await prompt(t, oldPid))]).toEqual(rounds)
+      }
+
+      const resumed = await resume(t)
+      expect(resumed.pointers).toHaveLength(5)
+      expect(await offer(t, resumed.owner)).toEqual(rounds.slice(5))
+      expect((await confirm(t, old.ownerId, rounds)).status).toBe(409)
+      expect(await prompt(t, newPid)).toEqual([])
+      time += LEASE_MS
+      expect(await prompt(t, newPid)).toEqual(rounds.slice(5))
+    },
+  )
+
+  const ownedTables = (db: Database) =>
+    db
+      .query<{ name: string }, []>(
+        `SELECT m.name FROM sqlite_schema m JOIN pragma_table_info(m.name) c
+         WHERE m.type = 'table' AND c.name = 'owner_id' ORDER BY m.name`,
+      )
+      .all()
+      .map(({ name }) => name)
+
+  const rowsByOwner = (db: Database, owner: OwnerId) =>
+    Object.fromEntries(
+      ownedTables(db).map((table) => [
+        table,
+        db.query(`SELECT * FROM ${table} WHERE owner_id = ? ORDER BY rowid`).all(owner),
+      ]),
+    )
+
+  // Leaves a row for the old owner in every table that names one.
+  async function workedSession(t: ReturnType<typeof setup>) {
+    const old = await t.startSession(oldPid, label)
+    const { page } = await t.openServer(old)
+    const claimed = t.sendRound(page.id, "Tighten the card padding")
+    await prompt(t, oldPid)
+    await t.post("/show", { round: claimed.id, identities: old.identities, owner: null })
+    const row = {
+      key: "line-one",
+      role: "assistant",
+      text: "Working on it",
+      at: "2026-10-09T18:00:00.000Z",
+    }
+    const said = await t.post(AGENT_ROUTES.transcript.path, { owner: old.ownerId, rows: [row] })
+    expect(said.status).toBe(200)
+    const waiting = t.sendRound(page.id, "Align the header")
+    const before = rowsByOwner(t.db, old.ownerId)
+    for (const [table, rows] of Object.entries(before)) {
+      expect({ table, empty: rows.length === 0 }).toEqual({ table, empty: false })
+    }
+    return { old, page, claimed, waiting, row, before }
+  }
+
+  test("nothing stays filed under the old owner, and the new one carries the work on", async () => {
+    const t = setup()
+    const { old, page, claimed, waiting, row } = await workedSession(t)
+    const messages = t.socket(page.id)
+
+    const resumed = await resume(t)
+    expect(resumed.owner).not.toBe(old.ownerId)
+    for (const [table, rows] of Object.entries(rowsByOwner(t.db, old.ownerId))) {
+      expect({ table, rows }).toEqual({ table, rows: [] })
+    }
+    expect(resumed.pointers.map(({ roundId }) => roundId)).toEqual([waiting.id])
+
+    const shown = messages.flatMap((message) => (message.type === "round" ? [message.round] : []))
+    expect(shown.findLast(({ id }) => id === claimed.id)?.owner).toBe(resumed.owner)
+    expect(messages.findLast(({ type }) => type === "pairing")).toMatchObject({
+      pairing: { owner: resumed.owner, state: { status: "live" } },
     })
-    const prompted = await t.post("/hook/prompt", { pid: 5000 })
-    expect(await prompted.json()).toEqual({
-      pointers: [{ roundId: rounds[5]?.id, pageId: page.id, noteCount: 1 }],
+
+    const again = await t.post(AGENT_ROUTES.transcript.path, {
+      owner: resumed.owner,
+      rows: [row, { ...row, key: "line-two", text: "Done" }],
     })
+    expect(await again.json()).toMatchObject({ pageId: page.id, stored: [expect.any(String)] })
+
+    const done = { note: claimed.notes[0]?.id, reply: null, identities: [] }
+    expect((await t.post("/done", { ...done, owner: old.ownerId })).status).toBe(409)
+    expect((await t.post("/done", { ...done, owner: resumed.owner })).status).toBe(200)
+  })
+
+  test("a move that fails part way leaves everything with the old owner", async () => {
+    const t = setup()
+    const { old, before } = await workedSession(t)
+    t.db.run(
+      `CREATE TRIGGER stop_move BEFORE UPDATE OF owner_id ON announcements
+       BEGIN SELECT RAISE(ABORT, 'stopped'); END`,
+    )
+    t.starts.delete(oldPid)
+    t.starts.set(newPid, `linux:1:${newPid}`)
+    const start = { pid: newPid, label, source: "resume", agent: "claude", cwd: projectRoot }
+    const logged = spyOn(console, "error").mockImplementation(() => {})
+    expect((await t.post("/hook/start", start)).status).toBe(500)
+    logged.mockRestore()
+    expect(rowsByOwner(t.db, old.ownerId)).toEqual(before)
+    expect(t.owners.byPid(newPid)).toBeNull()
+
+    t.db.run("DROP TRIGGER stop_move")
+    const { owner } = await resume(t)
+    expect(rowsByOwner(t.db, owner).pages).toHaveLength(1)
   })
 })
 

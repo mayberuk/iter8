@@ -70,9 +70,11 @@ export type OwnersDeps = {
 }
 
 export type Owners = {
-  /** Gives a resumed session's new process its gone owner; call it before `register`. */
-  revive(input: RegisterOwner): OwnerId | null
-  register(input: RegisterOwner): Pairing
+  /**
+   * With `carry`, the new owner of a session resumed in a new process takes over the pages of that
+   * session's gone owners. `carry` moves what else is filed under them, in the same transaction.
+   */
+  register(input: RegisterOwner, carry?: (from: OwnerId[], to: OwnerId) => void): Pairing
   end(pid: number, label: string, reason: HookEndReason): Pairing | null
   byPid(pid: number): OwnerId | null
   resolve(identities: ProcessKey[], explicit: OwnerId | null): OwnerId | null
@@ -218,38 +220,22 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
     return row ? OwnerId.parse(row.id) : null
   }
 
+  // RuCode ends an idle thread's process and resumes the session in a new one, where only the
+  // session id still matches. A fork or a clear has an id of its own.
+  function gonePredecessors(input: RegisterOwner): OwnerId[] {
+    if (input.source !== "resume") return []
+    const namesakes = selectBySession.all(input.agent, input.label)
+    if (namesakes.some((row) => checkedState(row).status !== "gone")) return []
+    return namesakes.map((row) => OwnerId.parse(row.id))
+  }
+
   function unreadableStart(pid: number): string {
     const taken = countUnreadable.get(pid)?.n ?? 0
     return taken === 0 ? UNREADABLE_START : `${UNREADABLE_START}-${taken + 1}`
   }
 
   return {
-    // RuCode ends an idle thread's process and resumes the session in a new one, where only the
-    // session id still matches. A fork or a clear has an id of its own.
-    revive(input) {
-      if (input.source !== "resume") return null
-      const startedAt = deps.processStart(input.pid)
-      if (startedAt === null) return null
-      return db.transaction(() => {
-        if (selectByIdentity.get(input.pid, startedAt)) return null
-        const namesakes = selectBySession.all(input.agent, input.label)
-        if (namesakes.some((row) => checkedState(row).status !== "gone")) return null
-        const [latest, ...older] = namesakes
-        if (!latest) return null
-        db.query(
-          "UPDATE owners SET pid = ?, started_at = ?, cwd = ?, busy = 0, relabel_pending = 0, gone_reason = NULL WHERE id = ?",
-        ).run(input.pid, startedAt, input.cwd, latest.id)
-        for (const { id } of older) {
-          db.query(
-            "UPDATE pages SET owner_id = ?, generation = generation + 1 WHERE owner_id = ?",
-          ).run(latest.id, id)
-          db.query("UPDATE rounds SET owner_id = ? WHERE owner_id = ?").run(latest.id, id)
-        }
-        return OwnerId.parse(latest.id)
-      })()
-    },
-
-    register(input) {
+    register(input, carry) {
       const readable = deps.processStart(input.pid)
       return db.transaction(() => {
         // With no start time, a pid alone must never revive a gone owner: a recycled pid shows up
@@ -267,6 +253,7 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
           if (lastSwept.get(ownerId)?.status === "gone") lastSwept.delete(ownerId)
           return ownerPairing(ownerId)
         }
+        const predecessors = carry && readable !== null ? gonePredecessors(input) : []
         const ownerId = OwnerId.parse(`o_${randomBytes(12).toString("base64url")}`)
         db.query(
           `INSERT INTO owners (id, agent, pid, started_at, label, cwd, created_at, relabel_pending, busy, gone_reason)
@@ -280,6 +267,12 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
           input.cwd,
           deps.now().toISOString(),
         )
+        for (const from of predecessors) {
+          db.query(
+            "UPDATE pages SET owner_id = ?, generation = generation + 1 WHERE owner_id = ?",
+          ).run(ownerId, from)
+        }
+        if (predecessors.length) carry?.(predecessors, ownerId)
         return ownerPairing(ownerId)
       })()
     },

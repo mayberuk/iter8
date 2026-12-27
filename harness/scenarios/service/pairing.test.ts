@@ -216,9 +216,12 @@ test("a session resumed in a new process takes its pages and unclaimed rounds ba
       await waitFor("the page to see the session back", async () =>
         (await lastPairing(pair))?.state.status === "live" ? true : null,
       )
-      expect(await lastPairing(pair)).toMatchObject({ owner, generation: before.generation })
+      const pairing = await lastPairing(pair)
+      if (!pairing) throw new Error("the page has no pairing")
+      expect(pairing.process.pid).toBe(resumed.pid)
+      expect(pairing.owner).not.toBe(owner)
 
-      const sent = await pair.send([unsent.id], before.generation)
+      const sent = await pair.send([unsent.id], pairing.generation)
       expect(sent.outcome).toBe("accepted")
       if (sent.outcome !== "accepted") return
       expect(await woken(resumed)).toEqual([
