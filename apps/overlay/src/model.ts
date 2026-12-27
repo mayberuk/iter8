@@ -260,6 +260,20 @@ export function applyReply(rounds: readonly Round[], reply: Round): Round[] {
   return applyRound(rounds, reply)
 }
 
+/**
+ * The sessions an undelivered round can be sent to. The page's own is one while it runs: a session
+ * wrongly judged gone keeps its owner when it returns, and its rounds wait for an attach.
+ */
+export function attachableSessions(
+  sessions: readonly LiveSession[],
+  pairing: Pairing | null,
+): LiveSession[] {
+  const others = sessions.filter(
+    (session) => session.state.status !== "gone" && session.owner !== pairing?.owner,
+  )
+  return pairing && pairing.state.status !== "gone" ? [pairing, ...others] : others
+}
+
 export function sessionName(pairing: Pick<Pairing, "cwd"> | null, pageId: PageId): string {
   const segments = pairing?.cwd.split("/").filter((segment) => segment !== "") ?? []
   return segments.at(-1) ?? pageId
@@ -789,7 +803,6 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
     })
   }
 
-  /** Says once that a round is saved and not delivered, whether its reply or its push comes first. */
   function takeRound(update: Round, apply = applyRound): Round {
     const held = () => rounds.value.find((round) => round.id === update.id)
     const before = held()
@@ -797,8 +810,6 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
     const after = held() ?? update
     if (before?.state.stage === "queued" && after.state.stage === "announced")
       deliveredUntil.value = now() + DELIVERED_MS
-    if (before?.state.stage !== "orphaned" && after.state.stage === "orphaned")
-      pushToast(`${roundLabel(after.id)} saved, not delivered yet`, { tone: "amber" })
     return after
   }
 

@@ -56,10 +56,7 @@ export type Inbox = {
   summaries(filter: { ownerId?: OwnerId; pageId?: PageId }): RoundSummary[]
   orphanFor(ownerId: OwnerId): Round[]
   requeuePage(pageId: PageId, ownerId: OwnerId): Round[]
-  /**
-   * Moves every round and the conversation to a new owner; unclaimed rounds are queued again. So
-   * are the rounds orphaned while `to` itself was gone, which keep the record of what it was told.
-   */
+  /** Moves every round and the conversation to a new owner; unclaimed rounds are queued again. */
   takeOver(from: OwnerId[], to: OwnerId): Round[]
   /** Rounds still waiting for their owner to take them: queued or announced. */
   unclaimedCount(): number
@@ -462,10 +459,7 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
 
     takeOver: db.transaction((from: OwnerId[], to: OwnerId): Round[] => {
       conversation.takeOver(from, to)
-      const own = roundsWhere(`owner_id = ? AND ${stageIn("orphaned")}`, to).flatMap(
-        (row) => move(row, { to: "queued" }, to) ?? [],
-      )
-      const moved = from.flatMap((ownerId) => {
+      return from.flatMap((ownerId) => {
         const requeued = requeue("owner_id", ownerId, to)
         const claimed = roundsWhere("owner_id = ?", ownerId).flatMap((row) => {
           writeState.run(row.state_json, to, row.id)
@@ -474,7 +468,6 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
         db.query("UPDATE announcements SET owner_id = ? WHERE owner_id = ?").run(to, ownerId)
         return [...requeued, ...claimed]
       })
-      return [...own, ...moved]
     }),
 
     unclaimedCount() {

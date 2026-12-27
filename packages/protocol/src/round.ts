@@ -15,9 +15,9 @@ export const ROUND_STAGE_ORDER = [
 /**
  * The only edges a round may take. A round never returns to draft. Orphaned means the owning
  * process was gone when the round was sent, or went before claiming it, which the overlay shows as
- * saved and not delivered yet. Reattaching the page or resuming its session in a new process
- * requeues its queued, announced and orphaned rounds as queued; the gone process registering again
- * requeues the orphaned ones. Claimed is terminal; per-note progress lives on each note.
+ * saved and not delivered yet. Reattaching the page, or resuming its session in a new process,
+ * requeues its queued, announced and orphaned rounds to the new owner as queued. Claimed is
+ * terminal; per-note progress lives on each note.
  */
 export const ROUND_TRANSITIONS = {
   draft: ["queued"],

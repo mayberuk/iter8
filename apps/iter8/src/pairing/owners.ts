@@ -74,8 +74,6 @@ export type Owners = {
   /**
    * With `carry`, the new owner of a session resumed in a new process takes over the pages of that
    * session's gone owners. `carry` moves what else is filed under them, in the same transaction.
-   * It also runs, with no owners to move from, when a gone owner's own process registers again:
-   * a compact does that after a failed read of the process start had judged it dead.
    * Null as for `byPid`.
    */
   register(input: RegisterOwner, carry?: (from: OwnerId[], to: OwnerId) => void): Pairing | null
@@ -263,9 +261,7 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
           const ownerId = OwnerId.parse(existing.id)
           background.delete(ownerId)
           if (lastSwept.get(ownerId)?.status === "gone") lastSwept.delete(ownerId)
-          const pairing = ownerPairing(ownerId)
-          if (existing.gone_reason !== null && pairing.state.status !== "gone") carry?.([], ownerId)
-          return pairing
+          return ownerPairing(ownerId)
         }
         const predecessors = carry && readable !== null ? gonePredecessors(input) : []
         const ownerId = OwnerId.parse(`o_${randomBytes(12).toString("base64url")}`)

@@ -10,6 +10,7 @@ import type { JSX } from "preact"
 import { useEffect, useRef, useState } from "preact/hooks"
 import { captureCrop } from "../enrich/crop"
 import {
+  attachableSessions,
   backgroundWords,
   canSendNow,
   type DisplayNoteState,
@@ -161,10 +162,7 @@ function useFreshSessions(active: boolean) {
 
 function useAttachable(): LiveSession[] {
   const { model } = useOverlay()
-  const owner = model.pairing.value?.owner
-  return model.liveSessions.value.filter(
-    (session) => session.state.status !== "gone" && session.owner !== owner,
-  )
+  return attachableSessions(model.liveSessions.value, model.pairing.value)
 }
 
 function StateChip({ state }: { state: DisplayNoteState }) {

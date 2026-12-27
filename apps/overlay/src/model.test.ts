@@ -5,6 +5,7 @@ import {
   type ConversationMessage,
   HelloResult,
   IdempotencyKey,
+  type LiveSession,
   MESSAGE_MAX_CHARS,
   MessageId,
   Note,
@@ -48,6 +49,7 @@ import upstreamJson from "../../../packages/protocol/fixtures/ServerMessage.upst
 import {
   applyReply,
   applyRound,
+  attachableSessions,
   backgroundWords,
   buildSendRequest,
   canSendNow,
@@ -277,6 +279,25 @@ describe("backgroundWords", () => {
     [12, 30, "12 agents and 30 tasks running"],
   ])("%p agents and %p tasks read %p", (agents, tasks, words) => {
     expect(backgroundWords({ agents, tasks })).toBe(words)
+  })
+})
+
+describe("attachableSessions", () => {
+  const { owner, agent, process, cwd } = pairing
+  const own: LiveSession = { owner, agent, process, cwd, state: { status: "live" } }
+  const other: LiveSession = { ...own, owner: OwnerId.parse("o_other") }
+  const ownersOf = (sessions: LiveSession[], current: Pairing | null) =>
+    attachableSessions(sessions, current).map((session) => session.owner)
+
+  test("the page's own session is offered once while it runs, even before the list has it", () => {
+    expect(ownersOf([other], pairing)).toEqual([owner, other.owner])
+    expect(ownersOf([own, other], pairing)).toEqual([owner, other.owner])
+  })
+
+  test("a session known to be gone is not offered, though a stale list still has it", () => {
+    const ended: LiveSession = { ...other, state: { status: "gone", reason: "ended" } }
+    expect(ownersOf([own, other], gonePairing)).toEqual([other.owner])
+    expect(ownersOf([own, ended], null)).toEqual([owner])
   })
 })
 
@@ -779,15 +800,13 @@ describe("draft edits", () => {
 })
 
 describe("server messages", () => {
-  test("a round toasts the first time it turns orphaned, and only then", () => {
+  test("a round that turns orphaned shows no toast", () => {
     const m = model()
     const R13 = { ...orphanedRound, id: queuedRound.id }
     m.applyServerMessage({ type: "round", round: queuedRound })
     expect(m.toasts.value).toHaveLength(0)
     m.applyServerMessage({ type: "round", round: R13 })
-    expect(m.toasts.value.map((toast) => toast.text)).toEqual(["Round 13 saved, not delivered yet"])
-    m.applyServerMessage({ type: "round", round: R13 })
-    expect(m.toasts.value).toHaveLength(1)
+    expect(m.toasts.value).toEqual([])
   })
 
   test("a round drops its notes from the draft", () => {
@@ -991,40 +1010,54 @@ describe("send and attach results", () => {
     m.applyServerMessage({ type: "round", round: queuedRound })
     m.applyServerMessage({ type: "round", round: orphaned })
     m.applySendResult(SendResult.parse(sendJson))
-    expect(m.toasts.value.map((toast) => toast.text)).toEqual(["Round 13 saved, not delivered yet"])
+    expect(m.toasts.value).toEqual([])
     expect(m.dock.value).not.toBe("delivered")
   })
 
   const kept = { ...orphanedRound, id: RoundId.parse("R40") }
-  const SAVED = {
-    text: "Round 40 saved, not delivered yet",
-    tone: "amber" as const,
-  }
-  const toastsOf = (m: ReturnType<typeof model>) =>
-    m.toasts.value.map(({ text, tone }) => ({ text, tone }))
 
   test.each([
     ["reply first", ["reply", "push"]],
     ["push first", ["push", "reply"]],
-  ] as const)("a round kept for an ended session says so once, %s", (_, order) => {
-    for (const state of [gonePairing.state, pairing.state, { status: "busy" } as const]) {
-      const m = model()
-      m.applyServerMessage({ type: "pairing", pairing: { ...pairing, state } })
-      for (const from of order) {
-        if (from === "reply") m.applySendResult({ outcome: "accepted", round: kept })
-        else m.applyServerMessage({ type: "round", round: kept })
+  ] as const)(
+    "a round kept for an ended session is left to the standing notice, %s",
+    (_, order) => {
+      for (const state of [gonePairing.state, pairing.state, { status: "busy" } as const]) {
+        const m = model()
+        m.applyServerMessage({ type: "pairing", pairing: { ...pairing, state } })
+        for (const from of order) {
+          if (from === "reply") m.applySendResult({ outcome: "accepted", round: kept })
+          else m.applyServerMessage({ type: "round", round: kept })
+        }
+        expect(m.toasts.value).toEqual([])
+        expect(m.dock.value).not.toBe("delivered")
+        expect(m.rounds.value.find((held) => held.id === kept.id)).toEqual(kept)
       }
-      expect(toastsOf(m)).toEqual([SAVED])
-      expect(m.dock.value).not.toBe("delivered")
-      expect(m.rounds.value.find((held) => held.id === kept.id)).toEqual(kept)
-    }
+    },
+  )
+
+  test("a round delivered before its own orphaned reply arrives only says delivered", () => {
+    const m = model({ now: T0 })
+    const orphanedAt = "2026-10-09T18:26:00.000Z"
+    const { queuedAt, idempotencyKey } = announcedState
+    const inState = (state: Round["state"]) => Round.parse({ ...orphanedRound, state })
+    const orphaned = inState({ stage: "orphaned", queuedAt, idempotencyKey, orphanedAt })
+    const requeued = { queuedAt, idempotencyKey, requeuedAt: orphanedAt }
+    const announced = inState({ ...announcedState, ...requeued })
+    for (const round of [orphaned, inState({ stage: "queued", ...requeued }), announced])
+      m.applyServerMessage({ type: "round", round })
+    m.applySendResult({ outcome: "accepted", round: orphaned })
+    expect(m.toasts.value.map(({ text }) => text)).toEqual([
+      expect.stringMatching(/^Round \d+ delivered to larkspur$/),
+    ])
+    expect(m.rounds.value.find(({ id }) => id === announced.id)).toEqual(announced)
   })
 
   test("a round queued while the page still shows the session as gone is not called delivered", () => {
     const m = model()
     m.applyServerMessage({ type: "pairing", pairing: { ...gonePairing, listener: "armed" } })
     m.applySendResult(SendResult.parse(sendJson))
-    expect(toastsOf(m).map(({ text }) => text)).toEqual([
+    expect(m.toasts.value.map(({ text }) => text)).toEqual([
       expect.stringMatching(/^Round \d+ queued until your next prompt/),
     ])
   })

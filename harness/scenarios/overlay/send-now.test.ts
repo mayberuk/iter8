@@ -281,7 +281,7 @@ describe("send now: the round footer", () => {
     o.mock.setPairing(GONE)
     const sheet = await openSheet(o)
     await sheet.getByRole("button", { name: "Send now", exact: true }).click()
-    await until("the saved toast", () => toast(o, /saved, not delivered yet$/).isVisible())
+    await until("the saved notice", () => toast(o, /saved, not delivered yet\. /).isVisible())
     expect(nowRequests(o)).toHaveLength(0)
     expect(o.mock.rounds().map((round) => round.state.stage)).toEqual(["orphaned"])
   }, 30_000)

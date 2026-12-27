@@ -765,6 +765,36 @@ test("attach to a live session re-pairs only the calling page and requeues its r
   expect(yarrowSocket.sent).toEqual([])
 })
 
+test("attach to the page's own session, live again after a false gone, requeues the round it kept", async () => {
+  const t = await setup()
+  t.owners.pairPage(t.larkspur.page.id, t.ownerA)
+  const draft = await createDraft(t, "kept")
+  t.starts.delete(sessionA.pid)
+  const sent = SendResult.parse(
+    await (await t.call(R.send, { body: sendBody([draft.id], 1) })).json(),
+  )
+  if (sent.outcome !== "accepted") throw new Error(`Send refused: ${sent.reason}`)
+  expect(sent.round.state.stage).toBe("orphaned")
+
+  t.starts.set(sessionA.pid, sessionA.startedAt)
+  t.owners.register({ ...sessionA, source: "compact", agent: "claude", cwd: "/a" })
+  const listed = R.listSessions.response.parse(await (await t.call(R.listSessions)).json())
+  expect(listed.map((session) => session.owner)).toContain(t.ownerA)
+  expect(t.deps.inbox.round(sent.round.id)).toEqual(sent.round)
+
+  const waiting = t.waiters.arm(t.ownerA, 60_000)
+  const response = await t.call(R.attach, { body: { owner: t.ownerA } })
+  expect(R.attach.response.parse(await response.json())).toMatchObject({
+    outcome: "accepted",
+    pairing: { owner: t.ownerA, generation: 2 },
+    requeued: [sent.round.id],
+  })
+  expect(await waiting).toBe("woken")
+  expect(t.deps.inbox.pending(t.ownerA, sessionA.label).map(({ roundId }) => roundId)).toEqual([
+    sent.round.id,
+  ])
+})
+
 test("attach refuses a gone or unknown owner with the live sessions and stores nothing", async () => {
   const t = await setup()
   t.owners.pairPage(t.larkspur.page.id, t.ownerA)

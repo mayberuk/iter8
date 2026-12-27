@@ -13,6 +13,7 @@ import type { JSX } from "preact"
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks"
 import { newIdempotencyKey } from "../idempotency-key"
 import {
+  attachableSessions,
   backgroundWords,
   buildSendRequest,
   type ConnectionState,
@@ -321,10 +322,7 @@ function SessionMenu() {
 
 function Notices() {
   const { model } = useOverlay()
-  const pairing = model.pairing.value
-  const sessions = model.liveSessions.value.filter(
-    (session) => session.state.status !== "gone" && session.owner !== pairing?.owner,
-  )
+  const sessions = attachableSessions(model.liveSessions.value, model.pairing.value)
   const orphaned = model.rounds.value.filter((round) => round.state.stage === "orphaned")
   return (
     <>

@@ -391,10 +391,6 @@ describe("sending a round", () => {
     await sendButton(overlay).click()
     const notice = overlay.getByRole("status").filter({ hasText: NOT_DELIVERED(1) })
     await until("the not-delivered notice", () => notice.isVisible())
-    const toast = overlay
-      .getByRole("status")
-      .filter({ hasText: /^Round 1 saved, not delivered yet$/ })
-    await until("the saved toast", () => toast.isVisible())
     expect(
       await overlay
         .getByRole("status")
@@ -442,10 +438,6 @@ describe("sending a round", () => {
     expect(await notice.count()).toBe(0)
     o.mock.push({ type: "round", round: ORPHANED })
     await until("the not-delivered notice", () => notice.isVisible())
-    const toast = o.overlay
-      .getByRole("status")
-      .filter({ hasText: /^Round 11 saved, not delivered yet$/ })
-    await until("the not-delivered toast", () => toast.isVisible())
     await notice.getByRole("button", { name: "Attach to larkspur" }).click({ timeout: 5000 })
     await until(
       "the attach request",
@@ -459,6 +451,27 @@ describe("sending a round", () => {
     expect(
       o.mock.requests().find((request) => request.path === OVERLAY_ROUTES.attach.path)?.body,
     ).toEqual({ owner: OTHER.owner })
+  }, 30_000)
+
+  test("a kept round offers the page's own session again once it is back", async () => {
+    const o = await open({
+      pairing: GONE,
+      liveSessions: [],
+      pageState: { drafts: [], rounds: [ORPHANED], agentNotes: [] },
+    })
+    await socketOpen(o)
+    const notice = o.overlay.getByRole("status").filter({ hasText: NOT_DELIVERED(11) })
+    await until("the not-delivered notice", () => notice.isVisible())
+    const attach = notice.getByRole("button", { name: /^Attach to / })
+    expect(await attach.count()).toBe(0)
+    o.mock.setPairing(LIVE)
+    o.mock.push({ type: "pairing", pairing: LIVE })
+    await until("the page's own session", async () => (await attach.count()) === 1)
+    await attach.click({ timeout: 5000 })
+    const attached = () =>
+      o.mock.requests().find((request) => request.path === OVERLAY_ROUTES.attach.path)
+    await until("the attach request", () => attached() !== undefined)
+    expect(attached()?.body).toEqual({ owner: LIVE.owner })
   }, 30_000)
 
   test("every overlay request carries the page's token", async () => {
@@ -767,12 +780,6 @@ describe("rounds that change after the page loaded", () => {
     await socketOpen(o)
     o.mock.push({ type: "round", round: QUEUED_THEN_ORPHANED })
     await until("the not-delivered notice", () => notice.isVisible())
-    await until("the not-delivered toast", () =>
-      o.overlay
-        .getByRole("status")
-        .filter({ hasText: /^Round 13 saved, not delivered yet$/ })
-        .isVisible(),
-    )
     expect(await dock(o.overlay).locator(".counter .rl").innerText()).toBe("Round 14")
     expect(await notice.count()).toBe(1)
   }, 30_000)
