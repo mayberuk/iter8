@@ -11,6 +11,7 @@ For earlier history, see the git tags.
 ### Fixed
 
 - Send and page chat work on a page opened over plain HTTP from another device, such as a phone on the same network. They failed there because browsers only offer `crypto.randomUUID` on HTTPS and on the machine itself.
+- The toolbar fits a phone-width screen. Below 480px it hides the session name, the round number and the word on the Send button; before, its left side was off the screen.
 
 ## [0.5.2] - 2026-12-22
 

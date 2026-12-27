@@ -534,3 +534,22 @@
 .root.docked .lost {
   --dock-gap: calc(var(--bar-h) + 14px);
 }
+@media (max-width: 480px) {
+  .dock:not(.bar) {
+    gap: 1px;
+    padding: 0 4px;
+  }
+  .dock:not(.bar) .idn {
+    gap: 4px;
+    padding: 0 2px;
+  }
+  .dock:not(.bar) .vr {
+    margin: 0 2px;
+  }
+  .dock:not(.bar) :is(.where, .rl, .proj, .stword .w, .send span) {
+    display: none;
+  }
+  .dock:not(.bar):not(.hidden) .idn .sheen {
+    display: none;
+  }
+}
