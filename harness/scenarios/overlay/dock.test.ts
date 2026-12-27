@@ -210,6 +210,19 @@ describe("dock session states", () => {
     expect(await tip.innerText()).toBe("Queued until your next prompt in larkspur")
   }, 30_000)
 
+  test("a session that comes back closes the dialog its ending opened", async () => {
+    const o = await open({ pairing: LIVE, pageState: SEEDED })
+    await socketOpen(o)
+    o.mock.setPairing(GONE)
+    o.mock.push({ type: "pairing", pairing: GONE })
+    const ended = o.overlay.getByRole("dialog", { name: "Session ended" })
+    await until("the session-ended dialog", () => ended.isVisible())
+    o.mock.setPairing(LIVE)
+    o.mock.push({ type: "pairing", pairing: LIVE })
+    await until("Send to come back", () => sendButton(o.overlay).isEnabled())
+    await until("no dialog", async () => (await o.overlay.getByRole("dialog").count()) === 0)
+  }, 30_000)
+
   test("a gone session says ended, offers the other sessions, and reattaches from a row", async () => {
     const { overlay, mock } = await open({
       pairing: GONE,
@@ -1593,5 +1606,48 @@ describe("the session status ring", () => {
       expect(await row.locator(".status-ring").count()).toBe(1)
     }
     expect(await o.overlay.locator(".meter").count()).toBe(0)
+  }, 30_000)
+})
+
+describe("the round sheet beside the dock", () => {
+  async function openSheetAt(width: number) {
+    const o = await open({ pairing: LIVE, pageState: SEEDED })
+    await o.page.setViewportSize({ width, height: 844 })
+    await dockAtRest(o.page)
+    await dock(o.overlay).getByRole("button", { name: "Open round sheet" }).click()
+    const sheet = o.overlay.locator(".sheet")
+    await until("the sheet to slide in", () =>
+      sheet.evaluate((el) => el.getAnimations().every((a) => a.playState === "finished")),
+    )
+    await dockAtRest(o.page)
+    const boxes = { sheet: await sheet.boundingBox(), dock: await dock(o.overlay).boundingBox() }
+    if (!boxes.sheet || !boxes.dock) throw new Error("the sheet or the dock has no box")
+    return { ...o, sheet, sheetBox: boxes.sheet, dockBox: boxes.dock }
+  }
+
+  test("on a phone the sheet takes the width and the dock stays on screen", async () => {
+    const { overlay, sheet, sheetBox, dockBox } = await openSheetAt(390)
+    expect(sheetBox.x).toBeGreaterThanOrEqual(0)
+    expect(sheetBox.x + sheetBox.width).toBeLessThanOrEqual(390)
+    expect(sheetBox.width).toBeGreaterThanOrEqual(360)
+    expect(dockBox.x).toBeGreaterThanOrEqual(0)
+    expect(dockBox.x + dockBox.width).toBeLessThanOrEqual(390)
+
+    await sheet.getByRole("button", { name: "Close round sheet" }).click()
+    await until("the sheet to close", async () => !(await sheet.isVisible()))
+    expect(await dock(overlay).getByRole("button", { name: "Open round sheet" }).isVisible()).toBe(
+      true,
+    )
+  }, 30_000)
+
+  test("in a window too narrow for both, the dock stays on screen", async () => {
+    const { dockBox } = await openSheetAt(600)
+    expect(dockBox.x).toBeGreaterThanOrEqual(0)
+  }, 30_000)
+
+  test("on a desktop the sheet keeps its width and the dock sits clear of it", async () => {
+    const { sheetBox, dockBox } = await openSheetAt(1440)
+    expect(sheetBox.width).toBe(416)
+    expect(dockBox.x + dockBox.width).toBeLessThanOrEqual(sheetBox.x)
   }, 30_000)
 })
