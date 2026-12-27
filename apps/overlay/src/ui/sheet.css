@@ -25,6 +25,15 @@
   align-items: flex-start;
   gap: 12px;
 }
+.sheet .sh-h > div {
+  min-width: 0;
+}
+.sheet .sh-h .sub b,
+.sheet .sh-h .sub .host {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .sheet .sh-h h2 {
   margin: 0;
   font-size: 19px;
@@ -54,6 +63,7 @@
   --s: 16px;
 }
 .sheet .sh-h .iconbtn {
+  flex: none;
   margin-left: auto;
   margin-top: -4px;
 }
@@ -891,4 +901,11 @@
   background: var(--well);
   border: 1px solid var(--line-2);
   border-radius: 4px;
+}
+@media (max-width: 480px) {
+  .sheet {
+    left: 8px;
+    right: 8px;
+    width: auto;
+  }
 }
