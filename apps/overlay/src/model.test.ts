@@ -46,6 +46,7 @@ import reloadJson from "../../../packages/protocol/fixtures/ServerMessage.reload
 import roundMessageJson from "../../../packages/protocol/fixtures/ServerMessage.round.json"
 import upstreamJson from "../../../packages/protocol/fixtures/ServerMessage.upstream-failure.json"
 import {
+  applyReply,
   applyRound,
   backgroundWords,
   buildSendRequest,
@@ -463,18 +464,21 @@ describe("applyRound", () => {
     ])
   })
 
-  test("a late reply that the round was orphaned never undoes its requeue", () => {
-    const requeuedAt = (iso: string) =>
-      Round.parse({
-        ...queuedRound,
-        id: orphanedRound.id,
-        state: { ...queuedRound.state, requeuedAt: iso },
-      })
-    const after = requeuedAt("2026-10-09T18:41:00.000Z")
-    expect(applyRound([after], orphanedRound)).toEqual([after])
-    expect(applyRound([requeuedAt("2026-10-09T18:21:00.000Z")], orphanedRound)).toEqual([
-      orphanedRound,
-    ])
+  test("a late reply that the round was orphaned never undoes its requeue, even in the same millisecond", () => {
+    const orphanedAt = "2026-10-09T18:26:00.000Z"
+    const { queuedAt, idempotencyKey } = announcedState
+    const inState = (state: Round["state"]) => Round.parse({ ...orphanedRound, state })
+    const reply = inState({ stage: "orphaned", queuedAt, idempotencyKey, orphanedAt })
+    const requeued = { queuedAt, idempotencyKey, requeuedAt: orphanedAt }
+    for (const held of [
+      inState({ stage: "queued", ...requeued }),
+      inState({ ...announcedState, ...requeued }),
+    ]) {
+      expect(applyReply([held], reply)).toEqual([held])
+      expect(applyRound([held], reply)).toEqual([reply])
+    }
+    const before = { ...requeued, requeuedAt: "2026-10-09T18:25:59.999Z" }
+    expect(applyReply([inState({ stage: "queued", ...before })], reply)).toEqual([reply])
   })
 
   const stages = ["draft", "queued", "announced", "claimed", "orphaned"] as const
@@ -505,7 +509,7 @@ describe("applyRound", () => {
         stage: "orphaned",
         queuedAt: queued.queuedAt,
         idempotencyKey: queued.idempotencyKey,
-        orphanedAt: "2026-10-09T20:00:00.000Z",
+        orphanedAt: "2026-10-09T18:03:00.000Z",
       },
     }[stage]
     return Round.parse({ ...queuedRound, state })
@@ -947,10 +951,13 @@ describe("server messages", () => {
 })
 
 describe("send and attach results", () => {
-  test("an accepted send moves its notes into the round and shows delivered for 2.5 s", () => {
+  test("an accepted send moves its notes into the round, and shows delivered for 2.5 s once it is announced", () => {
     const at = { now: T0 }
     const m = model(at)
     m.applySendResult(SendResult.parse(sendJson))
+    expect(m.dock.value).toBe("live")
+    expect(m.toasts.value.map((toast) => toast.text)).toEqual(["Round 13 queued · waking larkspur"])
+    m.applyServerMessage({ type: "round", round: { ...queuedRound, state: announcedState } })
     expect(m.drafts.value).toEqual([])
     expect(m.lastSentNoteIds.value).toEqual([NoteId.parse("N14")])
     expect(m.rounds.value.map((r) => r.id)).toContain(queuedRound.id)
@@ -966,6 +973,26 @@ describe("send and attach results", () => {
     expect(m.draftOrder.value).toEqual([NoteId.parse("N14")])
     expect(m.pairing.value?.state).toEqual({ status: "gone", reason: "crashed" })
     expect(m.toasts.value).toHaveLength(1)
+  })
+
+  test("a send whose announcement came before its reply says delivered", () => {
+    const m = model({ now: T0 })
+    const announced = { ...queuedRound, state: announcedState }
+    m.applyServerMessage({ type: "round", round: queuedRound })
+    m.applyServerMessage({ type: "round", round: announced })
+    m.applySendResult(SendResult.parse(sendJson))
+    expect(m.toasts.value.map((toast) => toast.text)).toEqual(["Round 13 delivered to larkspur"])
+    expect(m.dock.value).toBe("delivered")
+  })
+
+  test("a queued reply that comes after the round was orphaned never says delivered", () => {
+    const m = model()
+    const orphaned = { ...queuedRound, state: orphanedRound.state }
+    m.applyServerMessage({ type: "round", round: queuedRound })
+    m.applyServerMessage({ type: "round", round: orphaned })
+    m.applySendResult(SendResult.parse(sendJson))
+    expect(m.toasts.value.map((toast) => toast.text)).toEqual(["Round 13 saved, not delivered yet"])
+    expect(m.dock.value).not.toBe("delivered")
   })
 
   const kept = { ...orphanedRound, id: RoundId.parse("R40") }

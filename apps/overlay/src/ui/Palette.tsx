@@ -181,7 +181,7 @@ function useCommands(sendRound: SendRound): Command[] {
       group: "Actions",
       icon: "send",
       label: `${sendRound.label} round ${round}`,
-      sub: roundSummary(drafts),
+      sub: pairing?.state.status === "gone" ? sendRound.tip : roundSummary(drafts),
       run: () => void sendRound.send(),
     })
   if (sendRound.nowAvailable)

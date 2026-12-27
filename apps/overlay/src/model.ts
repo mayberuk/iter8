@@ -46,14 +46,7 @@ import { newIdempotencyKey } from "./idempotency-key"
 export const Mode = z.enum(["idle", "pick", "region", "shot", "markup", "compose"])
 export type Mode = z.infer<typeof Mode>
 
-export const DisplayNoteState = z.enum([
-  "queued",
-  "delivered",
-  "working",
-  "done",
-  "answered",
-  "failed",
-])
+export const DisplayNoteState = z.enum(["queued", "delivered", "working", "done", "answered"])
 export type DisplayNoteState = z.infer<typeof DisplayNoteState>
 
 export const DockState = z.enum([
@@ -234,15 +227,12 @@ function canMove(held: Round, update: Round): boolean {
   if (held.state.stage === update.state.stage) return true
   const edges: readonly RoundStage[] = ROUND_TRANSITIONS[held.state.stage]
   if (!edges.includes(update.state.stage)) return false
-  const heldRequeuedAt = "requeuedAt" in held.state ? held.state.requeuedAt : undefined
-  // The reply to a send can arrive after the pushed requeue of the round it stored as orphaned.
-  if (update.state.stage === "orphaned" && heldRequeuedAt !== undefined)
-    return Date.parse(update.state.orphanedAt) >= Date.parse(heldRequeuedAt)
   if (update.state.stage !== "queued" || held.state.stage === "draft") return true
   // A queued update after announced or orphaned is only a requeue when it carries a newer
   // requeue time; without one it is the original queued message arriving late.
   const requeuedAt = update.state.requeuedAt
   if (requeuedAt === undefined) return false
+  const heldRequeuedAt = "requeuedAt" in held.state ? held.state.requeuedAt : undefined
   return heldRequeuedAt === undefined || Date.parse(requeuedAt) > Date.parse(heldRequeuedAt)
 }
 
@@ -252,6 +242,22 @@ export function applyRound(rounds: readonly Round[], update: Round): Round[] {
   if (!held) return [...rounds, update]
   if (!canMove(held, update)) return [...rounds]
   return rounds.map((round, i) => (i === index ? update : round))
+}
+
+/**
+ * Applies a round from a reply. Pushes arrive in order, but a reply can come after the pushed
+ * requeue of the round it reports as orphaned.
+ */
+export function applyReply(rounds: readonly Round[], reply: Round): Round[] {
+  const held = rounds.find((round) => round.id === reply.id)
+  const requeuedAt = held && "requeuedAt" in held.state ? held.state.requeuedAt : undefined
+  if (
+    reply.state.stage === "orphaned" &&
+    requeuedAt !== undefined &&
+    Date.parse(reply.state.orphanedAt) <= Date.parse(requeuedAt)
+  )
+    return [...rounds]
+  return applyRound(rounds, reply)
 }
 
 export function sessionName(pairing: Pick<Pairing, "cwd"> | null, pageId: PageId): string {
@@ -764,7 +770,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   function applySendNowResult(result: SendNowResult): void {
     batch(() => {
-      rounds.value = applyRound(rounds.value, result.round)
+      rounds.value = applyReply(rounds.value, result.round)
       if (result.outcome === "accepted") {
         pushToast(
           `${roundLabel(result.round.id)} sent now · reaches ${name.value} after its current step`,
@@ -784,12 +790,14 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
   }
 
   /** Says once that a round is saved and not delivered, whether its reply or its push comes first. */
-  function takeRound(update: Round) {
+  function takeRound(update: Round, apply = applyRound): Round {
     const held = () => rounds.value.find((round) => round.id === update.id)
     const before = held()
-    rounds.value = applyRound(rounds.value, update)
-    const after = held()
-    if (before?.state.stage !== "orphaned" && after?.state.stage === "orphaned")
+    rounds.value = apply(rounds.value, update)
+    const after = held() ?? update
+    if (before?.state.stage === "queued" && after.state.stage === "announced")
+      deliveredUntil.value = now() + DELIVERED_MS
+    if (before?.state.stage !== "orphaned" && after.state.stage === "orphaned")
       pushToast(`${roundLabel(after.id)} saved, not delivered yet`, { tone: "amber" })
     return after
   }
@@ -868,8 +876,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
         )
         return
       }
-      const { round } = result
-      takeRound(round)
+      const round = takeRound(result.round, applyReply)
       const sent = round.notes.map((note) => note.id)
       dropDrafts(sent)
       lastSentNoteIds.value = sent
@@ -877,7 +884,10 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
       sheet.value = { ...sheet.value, tab: "history" }
       if (round.state.stage === "orphaned") return
       const current = pairing.value
-      if (current?.state.status === "busy")
+      if (round.state.stage !== "queued") {
+        deliveredUntil.value = now() + DELIVERED_MS
+        pushToast(`${roundLabel(round.id)} delivered to ${name.value}`, { tone: "ok" })
+      } else if (current?.state.status === "busy")
         pushToast(`${roundLabel(round.id)} queued · delivers when ${name.value}’s turn ends`, {
           tone: "amber",
         })
@@ -885,10 +895,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
         pushToast(`${roundLabel(round.id)} queued until your next prompt in ${name.value}`, {
           tone: "amber",
         })
-      else {
-        deliveredUntil.value = now() + DELIVERED_MS
-        pushToast(`${roundLabel(round.id)} delivered to ${name.value}`, { tone: "ok" })
-      }
+      else pushToast(`${roundLabel(round.id)} queued · waking ${name.value}`, { tone: "amber" })
     })
   }
 

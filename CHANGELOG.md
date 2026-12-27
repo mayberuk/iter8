@@ -11,6 +11,7 @@ For earlier history, see the git tags.
 ### Changed
 
 - A page whose session has ended still takes notes. Send keeps the round, and the page says "Saved, not delivered yet. This session gets it if it runs again, or attach the page to another." The round is delivered, with any others in the order they were sent, when the session is resumed, the same process registers again, or the page is attached to another session. Before, Send was refused until the page was attached to a live session.
+- After Send, the page says "queued · waking" the session, and "delivered" only once the session has been told of the round. Before, it said "delivered" as soon as the round was stored.
 
 ### Fixed
 

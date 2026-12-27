@@ -613,9 +613,9 @@ describe("round sheet: history", () => {
     )
     expect(await sheet.getByRole("status", { name: "failed", exact: true }).count()).toBe(0)
     expect(await sheet.getByRole("status", { name: "Not delivered yet" }).count()).toBe(1)
-    expect(await sheet.innerText()).toContain(
-      "Saved, not delivered yet\nThis session gets it if it runs again, or attach the page to another.",
-    )
+    const text = await sheet.innerText()
+    expect(text).toContain("Saved, not delivered yet")
+    expect(text).toContain("This session gets it if it runs again, or attach the page to another.")
 
     expect(await sheet.locator(".when").innerText()).toMatch(/^sent [^·]+ · not delivered [^·]+$/)
 

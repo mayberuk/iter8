@@ -160,11 +160,14 @@ export function useSendRound(): {
   nowAvailable: boolean
   blocked: ReturnType<typeof sendBlockedReason>
   label: "Send" | "Queue"
+  tip: string
 } {
   const { model, connection } = useOverlay()
   const nudging = useRef(new Set<RoundId>())
-  const busy = model.pairing.value?.state.status === "busy"
+  const status = model.pairing.value?.state.status
+  const busy = status === "busy"
   const blocked = model.sendBlocked.value
+  const tip = sendTip(blocked, status, model.pairing.value?.listener, model.name.value)
   const label = busy ? "Queue" : "Send"
 
   async function requestNow(round: Round, failure: string, tone: ToastTone) {
@@ -224,6 +227,7 @@ export function useSendRound(): {
     nowAvailable: busy && blocked === null,
     blocked,
     label,
+    tip,
   }
 }
 
@@ -479,7 +483,7 @@ type Drag = {
 export function Dock() {
   useSheet(dockCss)
   const { model, connection } = useOverlay()
-  const { send, blocked, label } = useSendRound()
+  const { send, blocked, label, tip } = useSendRound()
 
   const dockRef = useRef<HTMLDivElement>(null)
   const iter8Ref = useRef<HTMLButtonElement>(null)
@@ -519,7 +523,6 @@ export function Dock() {
       : pairing?.state.status === "background" && state === "background"
         ? backgroundWords(pairing.state)
         : (STATE_WORD[state] ?? null)
-  const tip = sendTip(blocked, pairing?.state.status, pairing?.listener, name)
 
   const previousCount = useRef(count)
   useEffect(() => {

@@ -387,7 +387,6 @@ describe("short labels, counts and statuses are plain text", () => {
       delivered: "--cobalt-t",
       done: "--keep-t",
       answered: "--keep-t",
-      failed: "--fix-t",
     } as const
     for (const [state, token] of Object.entries(expected)) {
       const plate = await plateOf(o.page, ".st-chip", `st-chip ${state}`)

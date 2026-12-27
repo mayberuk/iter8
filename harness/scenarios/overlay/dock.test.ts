@@ -336,10 +336,10 @@ describe("sending a round", () => {
     expect(mock.rounds().map((round) => round.notes.map((note) => note.id))).toEqual([[DRAFT.id]])
     expect(mock.draft()).toEqual([])
     expect(await dock(overlay).locator(".counter .rl").innerText()).toBe("Round 2")
-    const delivered = overlay
+    const queued = overlay
       .getByRole("status")
-      .filter({ hasText: /^Round 1 delivered to larkspur/ })
-    await until("the delivered toast", () => delivered.isVisible())
+      .filter({ hasText: /^Round 1 queued · waking larkspur$/ })
+    await until("the queued toast", () => queued.isVisible())
   }, 30_000)
 
   test("a second press while a send is in flight sends nothing more", async () => {
@@ -1363,7 +1363,26 @@ describe("the dock's state shimmer", () => {
 
   test("a delivered send sweeps twice in the cobalt tint inside the delivered window, then goes back to the session's own state", async () => {
     const o = await open({ pairing: LIVE, pageState: SEEDED })
+    await socketOpen(o)
     await sendButton(o.overlay).click()
+    await until("the draft to empty", async () => (await draftCount(o.overlay)) === "0")
+    expect(await dockClass(o.overlay)).toContain("s-live")
+    const [sent] = o.mock.rounds()
+    if (sent?.state.stage !== "queued") throw new Error("the mock stored no queued round")
+    const { queuedAt, idempotencyKey } = sent.state
+    o.mock.push({
+      type: "round",
+      round: {
+        ...sent,
+        state: {
+          stage: "announced",
+          queuedAt,
+          idempotencyKey,
+          announcedAt: queuedAt,
+          generation: LIVE.generation,
+        },
+      },
+    })
     const seen = await waitFor(
       "the delivered shimmer",
       async () => {
