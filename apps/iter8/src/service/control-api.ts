@@ -219,12 +219,12 @@ export function createControlApi(deps: ControlApiDeps) {
     }: { limit?: number; only?: "send-now"; skipLeased?: boolean } = {},
   ): RoundPointer[] {
     const leasedUntil = offers.get(ownerId)
-    const pointers = deps.inbox
-      .pending(ownerId, label, only)
-      .filter(
-        (pointer) => !skipLeased || (leasedUntil?.get(pointer.roundId)?.expiresAt ?? 0) <= now(),
-      )
-      .slice(0, limit)
+    const pending = deps.inbox.pending(ownerId, label, only)
+    // The mod may still submit a round it was offered, so a hook hands over nothing sent after it.
+    const leased = skipLeased
+      ? pending.findIndex(({ roundId }) => (leasedUntil?.get(roundId)?.expiresAt ?? 0) > now())
+      : -1
+    const pointers = pending.slice(0, leased < 0 ? undefined : leased).slice(0, limit)
     announceRounds(
       ownerId,
       label,
@@ -273,18 +273,25 @@ export function createControlApi(deps: ControlApiDeps) {
     .post("/hook/start", zValidator("json", HookStart), (c) => {
       const start = c.req.valid("json")
       let moved: Round[] = []
+      let known: RoundId[] = []
       const registered = deps.owners.register(start, (from, to) => {
         moved = deps.inbox.takeOver(from, to)
+        const untold = new Set(deps.inbox.pending(to, start.label).map(({ roundId }) => roundId))
+        known = moved.flatMap(({ id, state }) =>
+          state.stage === "queued" && !untold.has(id) ? [id] : [],
+        )
+        deps.inbox.announce(to, start.label, known)
       })
       if (!registered) return c.text(`Pid ${start.pid} now belongs to another process`, 404)
       const ownerId = registered.owner
       for (const round of moved) pushRound(round)
-      const pointers = deliver(ownerId, registered.process.label, {
-        limit: HOOK_POINTER_CAP,
-        skipLeased: true,
-      })
+      announceRounds(ownerId, start.label, known)
+      const pointers =
+        registered.state.status === "gone"
+          ? []
+          : deliver(ownerId, start.label, { limit: HOOK_POINTER_CAP, skipLeased: true })
       pushPairing(ownerId)
-      const pairing = deps.owners.pairing(ownerId, registered.generation, listenerOf(ownerId))
+      const pairing = { ...registered, listener: listenerOf(ownerId) }
       return c.json(HookStartResult.parse({ pairing, pointers }), 200)
     })
     .post("/hook/prompt", zValidator("json", HookPid), (c) => {

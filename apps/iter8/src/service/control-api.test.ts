@@ -1303,18 +1303,99 @@ describe("a round sent to a session that has ended", () => {
     expect(stages(second.id)).toEqual(["queued", "announced"])
   })
 
-  test("a round queued before the end is told again to the same process, and a claimed one is not", async () => {
+  const prompt = async (t: ReturnType<typeof setup>) => {
+    const response = await t.post("/hook/prompt", { pid })
+    return ((await response.json()) as { pointers: RoundPointer[] }).pointers.map(
+      ({ roundId }) => roundId,
+    )
+  }
+
+  test("a round this process was told of before the end is announced again, not told twice", async () => {
     const t = setup()
     const session = await t.startSession(pid, label)
     const { page } = await t.openServer(session)
-    const claimed = t.sendRound(page.id, "Tighten the card padding")
-    const told = t.sendRound(page.id, "Align the header")
-    await t.post("/hook/prompt", { pid })
-    await t.post("/show", { round: claimed.id, identities: session.identities, owner: null })
+    const claimed = t.sendRound(page.id, "one").id
+    const told = t.sendRound(page.id, "two").id
+    expect(await prompt(t)).toEqual([claimed, told])
+    await t.post("/show", { round: claimed, identities: session.identities, owner: null })
     await end(t)
+    const later = t.sendRound(page.id, "three").id
+    const messages = t.socket(page.id)
 
-    expect((await start(t)).told).toEqual([told.id])
-    expect(stageOf(t, claimed.id)).toBe("claimed")
+    expect((await start(t)).told).toEqual([later])
+
+    expect([claimed, told, later].map((id) => stageOf(t, id))).toEqual([
+      "claimed",
+      "announced",
+      "announced",
+    ])
+    expect(
+      messages.flatMap((message) =>
+        message.type === "round" && message.round.id === told ? [message.round.state.stage] : [],
+      ),
+    ).toEqual(["queued", "announced"])
+    expect(await prompt(t)).toEqual([])
+  })
+
+  test("a round told to an earlier context of the process is told to the one it comes back with", async () => {
+    const t = setup()
+    const session = await t.startSession(pid, label)
+    const { page } = await t.openServer(session)
+    const round = t.sendRound(page.id, "one").id
+    expect(await prompt(t)).toEqual([round])
+    await end(t)
+    const after = await t.post("/hook/start", {
+      pid,
+      label: "cleared-session",
+      source: "clear",
+      agent: "claude",
+      cwd: projectRoot,
+    })
+    expect(await after.json()).toMatchObject({ pointers: [{ roundId: round }] })
+  })
+
+  test("a later round never passes one the mod was offered and has not confirmed", async () => {
+    let time = 0
+    const t = setup(() => time)
+    const session = await t.startSession(pid, label)
+    const { page } = await t.openServer(session)
+    const offered = t.sendRound(page.id, "one").id
+    const wait = `${AGENT_ROUTES.wait.path}?owner=${session.ownerId}&timeoutSeconds=1&delivery=confirm`
+    const offer = async () => AgentWaitResult.parse(await (await t.app.request(wait)).json())
+    expect(await offer()).toMatchObject({ deliveries: [{ pointer: { roundId: offered } }] })
+    await end(t)
+    const later = t.sendRound(page.id, "two").id
+
+    expect((await start(t)).told).toEqual([])
+    expect(await prompt(t)).toEqual([])
+    expect([stageOf(t, offered), stageOf(t, later)]).toEqual(["queued", "queued"])
+
+    time += 60_000
+    expect(await prompt(t)).toEqual([offered, later])
+  })
+
+  test("a process that vanishes while it registers is told nothing and requeues nothing", async () => {
+    const t = setup()
+    const { session, page } = await endedPage(t)
+    const round = t.sendRound(page.id, "one")
+    const messages = t.socket(page.id)
+    t.starts.delete(pid)
+    t.staleRead.set(pid, `linux:1:${pid}`)
+
+    const response = await t.post("/hook/start", {
+      pid,
+      label,
+      source: "compact",
+      agent: "claude",
+      cwd: projectRoot,
+    })
+
+    expect(await response.json()).toMatchObject({
+      pairing: { owner: session.ownerId, state: { status: "gone" } },
+      pointers: [],
+    })
+    expect(t.inbox.round(round.id)).toEqual(round)
+    expect(messages.filter(({ type }) => type === "round")).toEqual([])
   })
 
   test("a failed requeue leaves the owner gone and its round orphaned", async () => {
@@ -1391,7 +1472,7 @@ describe("a round sent to a session that has ended", () => {
     expect((await start(t)).told).toEqual([round.id])
   })
 
-  test("property: no round is lost, and none counts as delivered before an agent was told of it", async () => {
+  test("property: no round is lost, each process is told of each once and in order, and only then is it delivered", async () => {
     const step = fc.constantFrom("send", "end", "back", "take-over", "attach", "prompt", "show")
     await fc.assert(
       fc.asyncProperty(fc.array(step, { maxLength: 25 }), async (steps) => {
@@ -1399,10 +1480,17 @@ describe("a round sent to a session that has ended", () => {
         const session = await t.startSession(pid, label)
         const { page } = await t.openServer(session)
         const sent: RoundId[] = []
-        const told = new Set<RoundId>()
+        const told = new Map<string, RoundId[]>()
         let current = pid
         let currentLabel = label
         let nextPid = 5000
+        const tell = (pointers: RoundPointer[]) => {
+          const context = `${current}:${currentLabel}`
+          told.set(context, [
+            ...(told.get(context) ?? []),
+            ...pointers.map(({ roundId }) => roundId),
+          ])
+        }
         const begin = async (from: number, source: string) => {
           if (!t.starts.has(from)) t.starts.set(from, `linux:1:${from}`)
           const response = await t.post("/hook/start", {
@@ -1414,7 +1502,7 @@ describe("a round sent to a session that has ended", () => {
           })
           expect(response.status).toBe(200)
           const body = (await response.json()) as { pointers: RoundPointer[] }
-          for (const { roundId } of body.pointers) told.add(roundId)
+          tell(body.pointers)
         }
         for (const next of steps) {
           if (next === "send") sent.push(t.sendRound(page.id, `note ${sent.length}`).id)
@@ -1435,7 +1523,7 @@ describe("a round sent to a session that has ended", () => {
           } else if (next === "prompt") {
             const response = await t.post("/hook/prompt", { pid: current })
             const body = (await response.json()) as { pointers: RoundPointer[] }
-            for (const { roundId } of body.pointers) told.add(roundId)
+            tell(body.pointers)
           } else {
             const last = sent.at(-1)
             if (last && t.inbox.round(last)?.state.stage === "orphaned")
@@ -1451,7 +1539,11 @@ describe("a round sent to a session that has ended", () => {
             expect(round?.notes.map((note) => note.body)).toEqual([`note ${index}`])
             expect(round?.owner).toBe(owner)
             expect(round?.state.stage === "orphaned").toBe(gone)
-            if (!told.has(id)) expect(["queued", "orphaned"]).toContain(round?.state.stage ?? "")
+            const here = told.get(`${current}:${currentLabel}`)?.includes(id) ?? false
+            if (!gone) expect(round?.state.stage).toBe(here ? "announced" : "queued")
+          }
+          for (const ids of told.values()) {
+            expect(ids).toEqual(sent.filter((id) => ids.includes(id)))
           }
         }
       }),

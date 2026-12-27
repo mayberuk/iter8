@@ -57,8 +57,8 @@ export type Inbox = {
   orphanFor(ownerId: OwnerId): Round[]
   requeuePage(pageId: PageId, ownerId: OwnerId): Round[]
   /**
-   * Moves every round and the conversation to a new owner; unclaimed rounds are queued again, and
-   * so are those `to` itself left when it was gone.
+   * Moves every round and the conversation to a new owner; unclaimed rounds are queued again. So
+   * are the rounds orphaned while `to` itself was gone, which keep the record of what it was told.
    */
   takeOver(from: OwnerId[], to: OwnerId): Round[]
   /** Rounds still waiting for their owner to take them: queued or announced. */
@@ -462,7 +462,9 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
 
     takeOver: db.transaction((from: OwnerId[], to: OwnerId): Round[] => {
       conversation.takeOver(from, to)
-      const own = requeue("owner_id", to, to)
+      const own = roundsWhere(`owner_id = ? AND ${stageIn("orphaned")}`, to).flatMap(
+        (row) => move(row, { to: "queued" }, to) ?? [],
+      )
       const moved = from.flatMap((ownerId) => {
         const requeued = requeue("owner_id", ownerId, to)
         const claimed = roundsWhere("owner_id = ?", ownerId).flatMap((row) => {
