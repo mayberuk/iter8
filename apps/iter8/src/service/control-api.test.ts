@@ -924,11 +924,11 @@ describe("a session resumed in a new process", () => {
   const label = "larkspur-session"
   const LEASE_MS = 60_000
 
-  async function resume(t: ReturnType<typeof setup>) {
+  async function resume(t: ReturnType<typeof setup>, pid = newPid) {
     t.starts.delete(oldPid)
-    t.starts.set(newPid, `linux:1:${newPid}`)
+    t.starts.set(pid, "linux:1:resumed")
     const response = await t.post("/hook/start", {
-      pid: newPid,
+      pid,
       label,
       source: "resume",
       agent: "claude",
@@ -1041,6 +1041,64 @@ describe("a session resumed in a new process", () => {
     },
   )
 
+  type LateHook = (t: ReturnType<typeof setup>, startedAt: string) => Response | Promise<Response>
+  const waitHook: LateHook = (t, startedAt) =>
+    t.app.request(`/hook/wait?pid=${oldPid}&startedAt=${startedAt}&timeoutSeconds=1`)
+  const postHook =
+    (hook: string): LateHook =>
+    (t, startedAt) =>
+      t.post(`/hook/${hook}`, {
+        pid: oldPid,
+        startedAt,
+        ...((hook === "end" || hook === "start") && { label }),
+        ...(hook === "end" && { reason: "other" }),
+        ...(hook === "start" && { source: "resume", agent: "claude", cwd: projectRoot }),
+      })
+
+  test.each<[string, LateHook]>([
+    ["wait", waitHook],
+    ...["prompt", "tool", "stop", "end", "start"].map((hook): [string, LateHook] => [
+      hook,
+      postHook(hook),
+    ]),
+  ])(
+    "a late %s hook of the old process does nothing when the new one has its process id",
+    async (_, late) => {
+      const t = setup()
+      const old = await t.startSession(oldPid, label)
+      const { page } = await t.openServer(old)
+      const rounds = sendSix(t, page.id)
+      expect(await offer(t, old.ownerId)).toEqual(rounds)
+
+      const resumed = await resume(t, oldPid)
+      expect(resumed.pointers).toHaveLength(5)
+      expect((await late(t, `linux:1:${oldPid}`)).status).toBe(404)
+      expect(t.owners.state(resumed.owner)).toEqual({ status: "live" })
+      expect(await prompt(t, oldPid)).toEqual(rounds.slice(5))
+    },
+  )
+
+  test("a late start hook of the old process does not register the new one in its place", async () => {
+    const t = setup()
+    const old = await t.startSession(oldPid, label)
+    const { page } = await t.openServer(old)
+    const round = t.sendRound(page.id, "Tighten the card padding")
+    t.starts.set(oldPid, "linux:1:resumed")
+
+    expect((await postHook("start")(t, `linux:1:${oldPid}`)).status).toBe(404)
+    const { pointers } = await resume(t, oldPid)
+    expect(pointers.map(({ roundId }) => roundId)).toEqual([round.id])
+  })
+
+  test("a hook that names its own start time is served", async () => {
+    const t = setup()
+    const session = await t.startSession(oldPid, label)
+    const { page } = await t.openServer(session)
+    const round = t.sendRound(page.id, "Tighten the card padding")
+    const waited = await waitHook(t, `linux:1:${oldPid}`)
+    expect(await waited.json()).toMatchObject({ pointers: [{ roundId: round.id }] })
+  })
+
   const ownedTables = (db: Database) =>
     db
       .query<{ name: string }, []>(
@@ -1059,11 +1117,11 @@ describe("a session resumed in a new process", () => {
     )
 
   // Leaves a row for the old owner in every table that names one.
-  async function workedSession(t: ReturnType<typeof setup>) {
-    const old = await t.startSession(oldPid, label)
-    const { page } = await t.openServer(old)
+  async function workedSession(t: ReturnType<typeof setup>, pid = oldPid, upstream = devServer) {
+    const old = await t.startSession(pid, label)
+    const { page } = await t.openServer(old, upstream)
     const claimed = t.sendRound(page.id, "Tighten the card padding")
-    await prompt(t, oldPid)
+    await prompt(t, pid)
     await t.post("/show", { round: claimed.id, identities: old.identities, owner: null })
     const row = {
       key: "line-one",
@@ -1081,17 +1139,27 @@ describe("a session resumed in a new process", () => {
     return { old, page, claimed, waiting, row, before }
   }
 
-  test("nothing stays filed under the old owner, and the new one carries the work on", async () => {
+  // A store written before resumed sessions took over holds one gone owner per past resume.
+  test("nothing stays filed under two old owners, and the new one carries the work on", async () => {
     const t = setup()
+    const older = await workedSession(t, 4700, "http://localhost:4321")
+    t.starts.delete(4700)
     const { old, page, claimed, waiting, row } = await workedSession(t)
     const messages = t.socket(page.id)
 
     const resumed = await resume(t)
     expect(resumed.owner).not.toBe(old.ownerId)
-    for (const [table, rows] of Object.entries(rowsByOwner(t.db, old.ownerId))) {
-      expect({ table, rows }).toEqual({ table, rows: [] })
+    for (const { ownerId } of [older.old, old]) {
+      for (const [table, rows] of Object.entries(rowsByOwner(t.db, ownerId))) {
+        expect({ table, rows }).toEqual({ table, rows: [] })
+      }
     }
-    expect(resumed.pointers.map(({ roundId }) => roundId)).toEqual([waiting.id])
+    expect(resumed.pointers.map(({ roundId }) => roundId)).toEqual([older.waiting.id, waiting.id])
+    for (const pageId of [older.page.id, page.id]) {
+      const { messages: kept } = t.inbox.conversation.list(pageId, { before: null, limit: 10 })
+      expect(kept.map(({ text }) => text)).toEqual([row.text])
+    }
+    expect(t.inbox.conversation.focus(resumed.owner)?.pageId).toBe(page.id)
 
     const shown = messages.flatMap((message) => (message.type === "round" ? [message.round] : []))
     expect(shown.findLast(({ id }) => id === claimed.id)?.owner).toBe(resumed.owner)

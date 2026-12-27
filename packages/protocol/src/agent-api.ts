@@ -79,7 +79,10 @@ export type TurnRequest = z.infer<typeof TurnRequest>
 export const DeliveredRequest = z.object({ owner: OwnerId, rounds: z.array(RoundId).min(1) })
 export type DeliveredRequest = z.infer<typeof DeliveredRequest>
 
-export const HookToolRequest = ProcessIdentity.pick({ pid: true })
+/** `startedAt` is null when the hook could not read it, and absent from older versions. */
+export const HookToolRequest = ProcessIdentity.pick({ pid: true }).extend({
+  startedAt: ProcessIdentity.shape.startedAt.nullable().optional(),
+})
 export type HookToolRequest = z.infer<typeof HookToolRequest>
 
 export const HookPointers = z.object({ pointers: z.array(RoundPointer) })

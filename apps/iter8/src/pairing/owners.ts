@@ -76,7 +76,9 @@ export type Owners = {
    */
   register(input: RegisterOwner, carry?: (from: OwnerId[], to: OwnerId) => void): Pairing
   end(pid: number, label: string, reason: HookEndReason): Pairing | null
-  byPid(pid: number): OwnerId | null
+  /** Null for a pid that now belongs to another process than the one started at `startedAt`. */
+  byPid(pid: number, startedAt?: string | null): OwnerId | null
+  pidReused(pid: number, startedAt?: string | null): boolean
   resolve(identities: ProcessKey[], explicit: OwnerId | null): OwnerId | null
   setBusy(ownerId: OwnerId, busy: boolean): void
   setStopped(ownerId: OwnerId, work: BackgroundWork): void
@@ -213,7 +215,13 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
     else background.delete(ownerId)
   }
 
-  function byPid(pid: number): OwnerId | null {
+  function pidReused(pid: number, startedAt?: string | null): boolean {
+    const current = deps.processStart(pid)
+    return Boolean(startedAt) && current !== null && current !== startedAt
+  }
+
+  function byPid(pid: number, named?: string | null): OwnerId | null {
+    if (pidReused(pid, named)) return null
     const startedAt = deps.processStart(pid)
     const row =
       startedAt === null ? selectLatestByPid.get(pid) : selectByIdentity.get(pid, startedAt)
@@ -293,6 +301,7 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
     },
 
     byPid,
+    pidReused,
 
     resolve(identities, explicit) {
       if (explicit !== null) return selectById.get(explicit) ? explicit : null

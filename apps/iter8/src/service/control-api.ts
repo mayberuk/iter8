@@ -70,12 +70,13 @@ const Caller = z.object({
 })
 type Caller = z.infer<typeof Caller>
 
-const HookPid = z.object({ pid: ProcessIdentity.shape.pid })
+const HookPid = AGENT_ROUTES.hookTool.request
 
 const HookStop = HookPid.extend(BackgroundWork.partial().shape)
 
 const HookStart = z.object({
   pid: ProcessIdentity.shape.pid,
+  startedAt: HookPid.shape.startedAt,
   label: ProcessIdentity.shape.label,
   source: HookSource,
   agent: Pairing.shape.agent,
@@ -84,6 +85,7 @@ const HookStart = z.object({
 
 const HookEnd = z.object({
   pid: ProcessIdentity.shape.pid,
+  startedAt: HookPid.shape.startedAt,
   label: ProcessIdentity.shape.label,
   reason: HookEndReason,
 })
@@ -93,6 +95,7 @@ const HookWaitQuery = z.object({
     .string()
     .regex(/^[1-9][0-9]*$/)
     .transform(Number),
+  startedAt: z.string().optional(),
   // setTimeout fires at once for a delay past a signed 32-bit millisecond count.
   timeoutSeconds: z
     .string()
@@ -269,6 +272,9 @@ export function createControlApi(deps: ControlApiDeps) {
   return new Hono()
     .post("/hook/start", zValidator("json", HookStart), (c) => {
       const start = c.req.valid("json")
+      if (deps.owners.pidReused(start.pid, start.startedAt)) {
+        return c.text(`Pid ${start.pid} now belongs to another process`, 404)
+      }
       let moved: Round[] = []
       const registered = deps.owners.register(start, (from, to) => {
         moved = deps.inbox.takeOver(from, to)
@@ -284,8 +290,8 @@ export function createControlApi(deps: ControlApiDeps) {
       return c.json(HookStartResult.parse({ pairing, pointers }), 200)
     })
     .post("/hook/prompt", zValidator("json", HookPid), (c) => {
-      const { pid } = c.req.valid("json")
-      const ownerId = deps.owners.byPid(pid)
+      const { pid, startedAt } = c.req.valid("json")
+      const ownerId = deps.owners.byPid(pid, startedAt)
       if (!ownerId) return c.text(`No owner registered for pid ${pid}`, 404)
       deps.owners.setBusy(ownerId, true)
       const pointers = deliver(ownerId, labelOf(ownerId), {
@@ -296,8 +302,8 @@ export function createControlApi(deps: ControlApiDeps) {
       return c.json(HookPointers.parse({ pointers }), 200)
     })
     .post("/hook/stop", zValidator("json", HookStop), (c) => {
-      const { pid, agents = 0, tasks = 0 } = c.req.valid("json")
-      const ownerId = deps.owners.byPid(pid)
+      const { pid, startedAt, agents = 0, tasks = 0 } = c.req.valid("json")
+      const ownerId = deps.owners.byPid(pid, startedAt)
       if (!ownerId) return c.text(`No owner registered for pid ${pid}`, 404)
       deps.owners.setStopped(ownerId, { agents, tasks })
       deps.waiters.wake(ownerId)
@@ -305,8 +311,8 @@ export function createControlApi(deps: ControlApiDeps) {
       return c.json(Ok.parse({ ok: true }), 200)
     })
     .get("/hook/wait", zValidator("query", HookWaitQuery), async (c) => {
-      const { pid, timeoutSeconds } = c.req.valid("query")
-      const ownerId = deps.owners.byPid(pid)
+      const { pid, startedAt, timeoutSeconds } = c.req.valid("query")
+      const ownerId = deps.owners.byPid(pid, startedAt)
       if (!ownerId) return c.text(`No owner registered for pid ${pid}`, 404)
       if (deps.waiters.modAttached(ownerId)) {
         return c.json(HookWaitResult.parse({ outcome: "replaced" }), 200)
@@ -335,8 +341,8 @@ export function createControlApi(deps: ControlApiDeps) {
       }
     })
     .post("/hook/end", zValidator("json", HookEnd), (c) => {
-      const { pid, label, reason } = c.req.valid("json")
-      const pairing = deps.owners.end(pid, label, reason)
+      const { pid, startedAt, label, reason } = c.req.valid("json")
+      const pairing = deps.owners.byPid(pid, startedAt) && deps.owners.end(pid, label, reason)
       if (!pairing) return c.text(`No owner registered for pid ${pid}`, 404)
       if (pairing.state.status === "gone") {
         for (const round of deps.inbox.orphanFor(pairing.owner)) pushRound(round)
@@ -348,8 +354,8 @@ export function createControlApi(deps: ControlApiDeps) {
       return c.json(Ok.parse({ ok: true }), 200)
     })
     .post(A.hookTool.path, zValidator("json", A.hookTool.request), (c) => {
-      const { pid } = c.req.valid("json")
-      const owner = deps.owners.byPid(pid)
+      const { pid, startedAt } = c.req.valid("json")
+      const owner = deps.owners.byPid(pid, startedAt)
       if (!owner) return c.text(`No owner registered for pid ${pid}`, 404)
       const pointers = deliver(owner, labelOf(owner), { only: "send-now", skipLeased: true })
       return c.json(HookPointers.parse({ pointers }), 200)
