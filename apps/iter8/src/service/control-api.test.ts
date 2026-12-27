@@ -974,6 +974,31 @@ describe("a session resumed in a new process", () => {
     const resumed = await resume(t, old.pid, 5000, old.label)
     expect(resumed.pointers).toEqual([{ roundId: round.id, pageId: page.id, noteCount: 1 }])
   })
+
+  test("the old mod's late confirmation does not use up a round the new process never got", async () => {
+    const t = setup()
+    const old = await t.startSession(4821, "larkspur-session")
+    const { page } = await t.openServer(old)
+    const rounds = ["one", "two", "three", "four", "five", "six"].map((body) =>
+      t.sendRound(page.id, body),
+    )
+    const offered = await t.app.request(
+      `${AGENT_ROUTES.wait.path}?owner=${old.ownerId}&timeoutSeconds=1&delivery=confirm`,
+    )
+    expect(await offered.json()).toMatchObject({ outcome: "deliver" })
+
+    // The start hook reports five rounds at most, so the sixth waits for the next prompt.
+    const resumed = await resume(t, old.pid, 5000, old.label)
+    expect(resumed.pointers).toHaveLength(5)
+    await t.post(AGENT_ROUTES.delivered.path, {
+      owner: old.ownerId,
+      rounds: rounds.map((round) => round.id),
+    })
+    const prompted = await t.post("/hook/prompt", { pid: 5000 })
+    expect(await prompted.json()).toEqual({
+      pointers: [{ roundId: rounds[5]?.id, pageId: page.id, noteCount: 1 }],
+    })
+  })
 })
 
 describe("hook routes", () => {

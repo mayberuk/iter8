@@ -111,7 +111,7 @@ const A = AGENT_ROUTES
 // Match the plugin's filter_pointers cap so the service never announces a pointer the hook drops.
 const HOOK_POINTER_CAP = 5
 const OFFER_LEASE_MS = 60_000
-type RoundOffer = { label: string; expiresAt: number }
+type RoundOffer = { label: string; expiresAt: number; ended?: boolean }
 
 const [ServerTarget, FolderTarget] = Page.shape.target.options
 const OpenBody = Caller.extend({
@@ -275,7 +275,10 @@ export function createControlApi(deps: ControlApiDeps) {
       if (revived) {
         // Before anything is delivered: the old process's wait or offer must not take a round.
         deps.waiters.cancel(revived)
-        offers.delete(revived)
+        // Kept but expired, so a late confirmation cannot use up a round the new process never got.
+        for (const offer of offers.get(revived)?.values() ?? []) {
+          Object.assign(offer, { expiresAt: 0, ended: true })
+        }
         for (const round of deps.inbox.requeueOwner(revived)) pushRound(round)
       }
       const pointers = deliver(ownerId, registered.process.label, {
@@ -412,6 +415,7 @@ export function createControlApi(deps: ControlApiDeps) {
       for (const roundId of new Set(rounds)) {
         // A late confirmation still belongs to the offered context until a new offer replaces it.
         const offer = ownerOffers?.get(roundId)
+        if (offer?.ended) continue
         const label = offer?.label ?? currentLabel
         let pending = pendingByLabel.get(label)
         if (!pending) {

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A forked session registers as a new session, not as a resumed one, so it can never take over the pages of the session it was forked from.
+
 ## 0.4.4 — 2026-12-22
 
 - The SessionStart hook retries its first wait before registering the session itself, logs each miss with its elapsed time, and registers nothing for a session that exited in the meantime.

@@ -1651,3 +1651,27 @@ describe("the round sheet beside the dock", () => {
     expect(dockBox.x + dockBox.width).toBeLessThanOrEqual(sheetBox.x)
   }, 30_000)
 })
+
+describe("the round sheet header", () => {
+  test("long session and machine names leave Close on a narrow phone", async () => {
+    const { overlay, page } = await open({
+      pairing: { ...LIVE, cwd: "/home/dev/customer-notifications-dashboard-service" },
+      pageState: SEEDED,
+    })
+    await page.setViewportSize({ width: 320, height: 700 })
+    await dockAtRest(page)
+    await dock(overlay).getByRole("button", { name: "Open round sheet" }).click()
+    const sheet = overlay.locator(".sheet")
+    await until("the sheet to slide in", () =>
+      sheet.evaluate((el) => el.getAnimations().every((a) => a.playState === "finished")),
+    )
+    const close = sheet.getByRole("button", { name: "Close round sheet" })
+    const sheetBox = await sheet.boundingBox()
+    const closeBox = await close.boundingBox()
+    if (!sheetBox || !closeBox) throw new Error("the sheet or its Close has no box")
+    expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(sheetBox.x + sheetBox.width)
+    expect(closeBox.width).toBeGreaterThanOrEqual(24)
+    await close.click({ timeout: 2000 })
+    await until("the sheet to close", async () => !(await sheet.isVisible()))
+  }, 30_000)
+})
