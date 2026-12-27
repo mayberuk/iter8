@@ -19,6 +19,7 @@ export type RegisterOwner = {
   source: HookSource
   agent: string
   cwd: string
+  startedAt?: string | null | undefined
 }
 
 export type OwnerEvent =
@@ -70,9 +71,15 @@ export type OwnersDeps = {
 }
 
 export type Owners = {
-  register(input: RegisterOwner): Pairing
-  end(pid: number, label: string, reason: HookEndReason): Pairing | null
-  byPid(pid: number): OwnerId | null
+  /**
+   * With `carry`, the new owner of a session resumed in a new process takes over the pages of that
+   * session's gone owners. `carry` moves what else is filed under them, in the same transaction.
+   * Null as for `byPid`.
+   */
+  register(input: RegisterOwner, carry?: (from: OwnerId[], to: OwnerId) => void): Pairing | null
+  end(pid: number, label: string, reason: HookEndReason, startedAt?: string | null): Pairing | null
+  /** Null for a pid that now belongs to another process than the one started at `startedAt`. */
+  byPid(pid: number, startedAt?: string | null): OwnerId | null
   resolve(identities: ProcessKey[], explicit: OwnerId | null): OwnerId | null
   setBusy(ownerId: OwnerId, busy: boolean): void
   setStopped(ownerId: OwnerId, work: BackgroundWork): void
@@ -124,6 +131,9 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
     "SELECT * FROM owners WHERE pid = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
   )
   const selectAll = db.query<OwnerRow, []>("SELECT * FROM owners ORDER BY created_at, rowid")
+  const selectBySession = db.query<OwnerRow, [string, string]>(
+    "SELECT * FROM owners WHERE agent = ? AND label = ? ORDER BY created_at DESC, rowid DESC",
+  )
   const selectOwnerGeneration = db.query<{ generation: number | null }, [string]>(
     "SELECT MAX(generation) AS generation FROM pages WHERE owner_id = ?",
   )
@@ -206,11 +216,26 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
     else background.delete(ownerId)
   }
 
-  function byPid(pid: number): OwnerId | null {
+  // Takes the start time its caller read: a second read could already see another process.
+  function pidReused(named: string | null | undefined, current: string | null): boolean {
+    return Boolean(named) && current !== null && current !== named
+  }
+
+  function byPid(pid: number, named?: string | null): OwnerId | null {
     const startedAt = deps.processStart(pid)
+    if (pidReused(named, startedAt)) return null
     const row =
       startedAt === null ? selectLatestByPid.get(pid) : selectByIdentity.get(pid, startedAt)
     return row ? OwnerId.parse(row.id) : null
+  }
+
+  // RuCode ends an idle thread's process and resumes the session in a new one, where only the
+  // session id still matches. A fork or a clear has an id of its own.
+  function gonePredecessors(input: RegisterOwner): OwnerId[] {
+    if (input.source !== "resume") return []
+    const namesakes = selectBySession.all(input.agent, input.label)
+    if (namesakes.some((row) => checkedState(row).status !== "gone")) return []
+    return namesakes.map((row) => OwnerId.parse(row.id))
   }
 
   function unreadableStart(pid: number): string {
@@ -219,8 +244,9 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
   }
 
   return {
-    register(input) {
+    register(input, carry) {
       const readable = deps.processStart(input.pid)
+      if (pidReused(input.startedAt, readable)) return null
       return db.transaction(() => {
         // With no start time, a pid alone must never revive a gone owner: a recycled pid shows up
         // after the old owner went gone, while /clear keeps the process and its live owner.
@@ -237,6 +263,7 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
           if (lastSwept.get(ownerId)?.status === "gone") lastSwept.delete(ownerId)
           return ownerPairing(ownerId)
         }
+        const predecessors = carry && readable !== null ? gonePredecessors(input) : []
         const ownerId = OwnerId.parse(`o_${randomBytes(12).toString("base64url")}`)
         db.query(
           `INSERT INTO owners (id, agent, pid, started_at, label, cwd, created_at, relabel_pending, busy, gone_reason)
@@ -250,12 +277,18 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
           input.cwd,
           deps.now().toISOString(),
         )
+        for (const from of predecessors) {
+          db.query(
+            "UPDATE pages SET owner_id = ?, generation = generation + 1 WHERE owner_id = ?",
+          ).run(ownerId, from)
+        }
+        if (predecessors.length) carry?.(predecessors, ownerId)
         return ownerPairing(ownerId)
       })()
     },
 
-    end(pid, label, reason) {
-      const ownerId = byPid(pid)
+    end(pid, label, reason, startedAt) {
+      const ownerId = byPid(pid, startedAt)
       if (!ownerId) return null
       const row = requireRow(ownerId)
       // A /clear can deliver the new session's start before the old session's end; that late end

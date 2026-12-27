@@ -12,7 +12,13 @@ import {
 import type { Subprocess } from "bun"
 import fc from "fast-check"
 import { openStore } from "../store/db"
-import { createOwners, nextPairingState, type OwnerEvent, type RegisterOwner } from "./owners"
+import {
+  createOwners,
+  nextPairingState,
+  type OwnerEvent,
+  type Owners,
+  type RegisterOwner,
+} from "./owners"
 import { readProcessStart } from "./process-identity"
 
 const children: Subprocess[] = []
@@ -26,6 +32,18 @@ afterEach(async () => {
   for (const db of stores.splice(0)) db.close()
 })
 
+/** Registers with no start time named, which is never refused. */
+function accepting(owners: Owners) {
+  return {
+    ...owners,
+    register(...args: Parameters<Owners["register"]>): Pairing {
+      const pairing = owners.register(...args)
+      if (!pairing) throw new Error(`Pid ${args[0].pid} was refused`)
+      return pairing
+    },
+  }
+}
+
 function setup() {
   const db = openStore(":memory:")
   stores.push(db)
@@ -34,7 +52,7 @@ function setup() {
     processStart: (pid) => starts.get(pid) ?? null,
     now: () => new Date("2026-10-09T12:00:00.000Z"),
   })
-  return { db, starts, owners }
+  return { db, starts, owners: accepting(owners) }
 }
 
 function input(pid: number, overrides: Partial<RegisterOwner> = {}): RegisterOwner {
@@ -516,7 +534,9 @@ describe("liveness", () => {
   test("a real child process is live while running and crashed once killed", async () => {
     const db = openStore(":memory:")
     stores.push(db)
-    const owners = createOwners(db, { processStart: readProcessStart, now: () => new Date() })
+    const owners = accepting(
+      createOwners(db, { processStart: readProcessStart, now: () => new Date() }),
+    )
     const child = Bun.spawn(["sleep", "30"], {
       stdin: "ignore",
       stdout: "ignore",
@@ -814,5 +834,133 @@ describe("sweep", () => {
       now: () => new Date(),
     })
     expect(reopened.sweep()).toEqual([])
+  })
+})
+
+describe("a session resumed in a new process", () => {
+  const resume = (pid: number, overrides: Partial<RegisterOwner> = {}) =>
+    input(pid, { source: "resume", ...overrides })
+
+  function takeOver(owners: ReturnType<typeof setup>["owners"], start: RegisterOwner) {
+    const carried: OwnerId[][] = []
+    const pairing = owners.register(start, (from, to) => carried.push([...from, to]))
+    return { pairing, carried }
+  }
+
+  test.each(["ended", "crashed", "replaced"] as const)(
+    "is a new owner that takes the pages of the owner gone as %s, which stays gone",
+    (how) => {
+      const { db, starts, owners } = setup()
+      starts.set(100, "s1")
+      const first = owners.register(input(100)).owner
+      const page = insertPage(db, "web-app")
+      const generation = owners.pairPage(page, first)
+      if (how === "ended") owners.end(100, "first", "other")
+      if (how === "crashed") starts.delete(100)
+      if (how === "replaced") starts.set(100, "s1-recycled")
+
+      starts.set(200, "s2")
+      const { pairing, carried } = takeOver(owners, resume(200))
+
+      expect(pairing.owner).not.toBe(first)
+      expect(pairing).toMatchObject({
+        process: { pid: 200, startedAt: "s2", label: "first" },
+        generation: generation + 1,
+        state: live,
+      })
+      expect(carried).toEqual([[first, pairing.owner]])
+      expect(owners.pagesOf(pairing.owner)).toEqual([page])
+      expect(owners.pagesOf(first)).toEqual([])
+      expect(owners.checkGeneration(page, generation)).toBe(false)
+      expect(owners.state(first)).toEqual({ status: "gone", reason: how })
+    },
+  )
+
+  test.each<[string, Partial<RegisterOwner>]>([
+    ["a process that was not resumed", { source: "startup" }],
+    ["a clear", { source: "clear" }],
+    ["a compact", { source: "compact" }],
+    ["a fork, which has its own session id", { label: "forked" }],
+    ["another agent", { agent: "codex" }],
+  ])("%s takes nothing over", (_, overrides) => {
+    const { db, starts, owners } = setup()
+    starts.set(100, "s1")
+    const first = owners.register(input(100)).owner
+    const page = insertPage(db, "web-app")
+    owners.pairPage(page, first)
+    owners.end(100, "first", "other")
+    starts.set(200, "s2")
+    expect(takeOver(owners, resume(200, overrides)).carried).toEqual([])
+    expect(owners.pagesOf(first)).toEqual([page])
+  })
+
+  test("an owner that is still live, or cannot be checked, is never taken over", () => {
+    const { db, starts, owners } = setup()
+    starts.set(100, "s1")
+    const first = owners.register(input(100)).owner
+    const page = insertPage(db, "web-app")
+    owners.pairPage(page, first)
+    starts.set(200, "s2")
+    expect(takeOver(owners, resume(200)).carried).toEqual([])
+    expect(owners.pagesOf(first)).toEqual([page])
+
+    owners.register(input(300, { label: "unreadable" }))
+    starts.set(400, "s4")
+    expect(takeOver(owners, resume(400, { label: "unreadable" })).carried).toEqual([])
+  })
+
+  test("a process with no readable start time takes nothing over", () => {
+    const { starts, owners } = setup()
+    starts.set(100, "s1")
+    owners.register(input(100))
+    owners.end(100, "first", "other")
+    expect(takeOver(owners, resume(200)).carried).toEqual([])
+  })
+
+  test("of two processes resuming one session, the first gets the pages", () => {
+    const { db, starts, owners } = setup()
+    starts.set(100, "s1")
+    const page = insertPage(db, "web-app")
+    owners.pairPage(page, owners.register(input(100)).owner)
+    starts.delete(100)
+
+    starts.set(200, "s2")
+    starts.set(300, "s3")
+    const winner = takeOver(owners, resume(200)).pairing.owner
+    const late = takeOver(owners, resume(300))
+
+    expect(late.carried).toEqual([])
+    expect(owners.pagesOf(winner)).toEqual([page])
+    expect(owners.pagesOf(late.pairing.owner)).toEqual([])
+  })
+
+  test("a session put to sleep and resumed again and again keeps its pages", () => {
+    const { db, starts, owners } = setup()
+    starts.set(100, "s100")
+    const page = insertPage(db, "web-app")
+    owners.pairPage(page, owners.register(input(100)).owner)
+    for (const pid of [101, 102, 103]) {
+      starts.delete(pid - 1)
+      starts.set(pid, `s${pid}`)
+      expect(owners.pagesOf(takeOver(owners, resume(pid)).pairing.owner)).toEqual([page])
+    }
+  })
+
+  // A store written before resumed sessions took over holds a gone owner with pages per resume.
+  test("pages left on several gone owners of one session all move to the new one", () => {
+    const { db, starts, owners } = setup()
+    starts.set(100, "s1")
+    const olderPage = insertPage(db, "older-page")
+    owners.pairPage(olderPage, owners.register(input(100)).owner)
+    starts.delete(100)
+
+    starts.set(200, "s2")
+    const newerPage = insertPage(db, "newer-page")
+    owners.pairPage(newerPage, owners.register(input(200)).owner)
+    starts.delete(200)
+
+    starts.set(300, "s3")
+    const { owner } = takeOver(owners, resume(300)).pairing
+    expect(owners.pagesOf(owner)).toEqual([newerPage, olderPage])
   })
 })

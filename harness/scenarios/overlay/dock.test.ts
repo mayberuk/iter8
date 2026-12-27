@@ -210,6 +210,19 @@ describe("dock session states", () => {
     expect(await tip.innerText()).toBe("Queued until your next prompt in larkspur")
   }, 30_000)
 
+  test("a session that comes back closes the dialog its ending opened", async () => {
+    const o = await open({ pairing: LIVE, pageState: SEEDED })
+    await socketOpen(o)
+    o.mock.setPairing(GONE)
+    o.mock.push({ type: "pairing", pairing: GONE })
+    const ended = o.overlay.getByRole("dialog", { name: "Session ended" })
+    await until("the session-ended dialog", () => ended.isVisible())
+    o.mock.setPairing(LIVE)
+    o.mock.push({ type: "pairing", pairing: LIVE })
+    await until("Send to come back", () => sendButton(o.overlay).isEnabled())
+    await until("no dialog", async () => (await o.overlay.getByRole("dialog").count()) === 0)
+  }, 30_000)
+
   test("a gone session says ended, offers the other sessions, and reattaches from a row", async () => {
     const { overlay, mock } = await open({
       pairing: GONE,

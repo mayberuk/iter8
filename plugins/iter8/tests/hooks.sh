@@ -138,8 +138,8 @@ EXPECTED_LOG="$FIRST_REGISTRATION"
 for CODE in 5 1; do
   if [ "$CODE" -eq 1 ]; then
     INPUT='{"session_id":"json label","source":"fork","hook_event_name":"SessionStart"}'
-    MAPPED=resume
-    EXPECTED_CALL="${START_CALL/$'\tclear\t'/$'\tresume\t'}"
+    MAPPED=startup
+    EXPECTED_CALL="${START_CALL/$'\tclear\t'/$'\tstartup\t'}"
   else
     MAPPED=clear
     EXPECTED_CALL="$START_CALL"
@@ -198,7 +198,7 @@ normal_ancestry 42429
 EXPECTED_LOG=''
 for SOURCE in fork startup resume compact nonsense ''; do
   INPUT="$(jq -cn --arg source "$SOURCE" '{source:$source,session_id:"json label"}')"
-  case "$SOURCE" in fork) MAPPED=resume ;; nonsense|'') MAPPED=startup ;; *) MAPPED="$SOURCE" ;; esac
+  case "$SOURCE" in fork|nonsense|'') MAPPED=startup ;; *) MAPPED="$SOURCE" ;; esac
   run_timed env HOOK_TEST_ELAPSED=2 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" "$HOOK" start
   assert_eq "$CALLS" "$(printf 'hook\tstart\t--pid\t42429\t--label\tsession env label\t--source\t%s\t--agent\tclaude\tITER8_NO_INSTALL=1' "$MAPPED")" "source '$SOURCE' maps to $MAPPED"
   EXPECTED_LOG="${EXPECTED_LOG:+$EXPECTED_LOG$'\n'}start registered pid=42429 source=$MAPPED exit=0 seconds=2"
@@ -608,14 +608,14 @@ INPUT='{"session_id":"json label","source":"fork","hook_event_name":"SessionStar
 run_wake_retry env HOOK_TEST_WAIT_SECONDS=2 ITER8_BIN="$TMP/elapsed-iter8" TIMED_TEST_ITER8="$ITER8_BIN" "$WAKE"
 quiet 'wake registration from fork'
 FORK_WAIT_CALL="${WAIT_CALL/4242/42429}"
-assert_eq "$CALLS" "${FIVE_RETRY_CALLS//4242/42429}"$'\n'$'hook\tstart\t--pid\t42429\t--label\tsession env label\t--source\tresume\t--agent\tclaude\tITER8_NO_INSTALL=1'$'\n'"$FORK_WAIT_CALL" 'wake maps fork to resume when registering'
+assert_eq "$CALLS" "${FIVE_RETRY_CALLS//4242/42429}"$'\n'$'hook\tstart\t--pid\t42429\t--label\tsession env label\t--source\tstartup\t--agent\tclaude\tITER8_NO_INSTALL=1'$'\n'"$FORK_WAIT_CALL" 'wake maps fork to startup when registering'
 FORK_FALLBACK='wake retry 1 of 5 owner missing at SessionStart pid=42429 seconds=4
 wake retry 2 of 5 owner missing at SessionStart pid=42429 seconds=6
 wake retry 3 of 5 owner missing at SessionStart pid=42429 seconds=8
 wake retry 4 of 5 owner missing at SessionStart pid=42429 seconds=10
 wake retry 5 of 5 owner missing at SessionStart pid=42429 seconds=12
 wake owner missing at SessionStart; registering pid=42429 seconds=12
-wake registered pid=42429 source=resume'
+wake registered pid=42429 source=startup'
 assert_log "$DATA" "$FORK_FALLBACK" 'wake logs the elapsed seconds and full pid through retries and registers with the mapped fork source'
 normal_ancestry
 unset FAKE_ITER8_REGISTERED FAKE_ITER8_START

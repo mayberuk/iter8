@@ -525,7 +525,11 @@ export function Dock() {
 
   const needsSession = state === "gone" || state === "unattached"
   useEffect(() => {
-    if (needsSession) model.menu.value = "session"
+    if (!needsSession) return
+    model.menu.value = "session"
+    return () => {
+      if (model.menu.value === "session") model.menu.value = "none"
+    }
   }, [needsSession, model])
 
   useEffect(() => {

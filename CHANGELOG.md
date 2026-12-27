@@ -10,6 +10,7 @@ For earlier history, see the git tags.
 
 ### Fixed
 
+- A page takes notes again when its session is resumed in a new process, as RuCode does with a thread it had put to sleep. Its rounds and conversation come along, and rounds the old process never opened are delivered to the new one, even if the old one had already been told; before, the page said "Session ended" for good. The dialog that opened when the session ended closes again when it comes back.
 - On a phone, the round sheet now fits the screen, a long session name is cut short so Close stays in reach, and opening the sheet no longer pushes the toolbar out of view.
 - Send works on a page opened over plain HTTP from another device, such as a phone on the same network. It failed there because browsers only offer `crypto.randomUUID` on HTTPS and on the machine itself. Page chat and the session list can still be refused there, because the browser sends no `Origin` on those read requests.
 - With the round sheet closed, the toolbar fits a phone-width screen. Below 480px it hides the session name, the round number and the word on the Send button; before, its left side was off the screen. A state with no icon, such as an ended session, keeps its word.

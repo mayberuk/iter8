@@ -199,8 +199,12 @@ async function setup(now = () => new Date(Date.UTC(2026, 9, 9, 18, 0, 0))) {
     projectRoot: "/project",
     poolPorts: [3990, 3991],
   })
-  const ownerA = owners.register({ ...sessionA, source: "startup", agent: "claude", cwd: "/a" })
-  const ownerB = owners.register({ ...sessionB, source: "startup", agent: "codex", cwd: "/b" })
+  const ownerA = Pairing.parse(
+    owners.register({ ...sessionA, source: "startup", agent: "claude", cwd: "/a" }),
+  )
+  const ownerB = Pairing.parse(
+    owners.register({ ...sessionB, source: "startup", agent: "codex", cwd: "/b" }),
+  )
 
   const app = createOverlayApi(deps)
 

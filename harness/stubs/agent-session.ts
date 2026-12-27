@@ -68,9 +68,9 @@ async function collect(child: {
 }
 
 async function main(argv: string[]): Promise<void> {
-  const [initialLabel, ...command] = argv
-  if (initialLabel === undefined || command.length === 0) {
-    throw new Error("usage: agent-session.ts LABEL CLI_COMMAND...")
+  const [initialLabel, source, ...command] = argv
+  if (initialLabel === undefined || source === undefined || command.length === 0) {
+    throw new Error("usage: agent-session.ts LABEL SOURCE CLI_COMMAND...")
   }
   let label = initialLabel
   const pid = String(process.pid)
@@ -198,7 +198,7 @@ async function main(argv: string[]): Promise<void> {
     "--label",
     label,
     "--source",
-    "startup",
+    source,
     "--agent",
     "stub",
   ])

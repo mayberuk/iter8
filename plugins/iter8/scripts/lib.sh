@@ -63,7 +63,6 @@ hook_input_field() {
 
 map_source() {
   case "$1" in
-    fork) printf '%s\n' resume ;;
     startup|resume|clear|compact) printf '%s\n' "$1" ;;
     *) printf '%s\n' startup ;;
   esac

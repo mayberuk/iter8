@@ -6,6 +6,7 @@ import {
   formatPointer,
   IdempotencyKey,
   MessageId,
+  OwnerId,
   Page,
   PageToken,
   PairingGeneration,
@@ -37,20 +38,24 @@ function setup() {
     now: () => new Date(at),
     processStart: (pid) => `started-${pid}`,
   })
-  const owner = owners.register({
-    pid: 101,
-    label: "first session",
-    source: "startup",
-    agent: "claude",
-    cwd: process.cwd(),
-  }).owner
-  const other = owners.register({
-    pid: 102,
-    label: "second session",
-    source: "startup",
-    agent: "claude",
-    cwd: process.cwd(),
-  }).owner
+  const owner = OwnerId.parse(
+    owners.register({
+      pid: 101,
+      label: "first session",
+      source: "startup",
+      agent: "claude",
+      cwd: process.cwd(),
+    })?.owner,
+  )
+  const other = OwnerId.parse(
+    owners.register({
+      pid: 102,
+      label: "second session",
+      source: "startup",
+      agent: "claude",
+      cwd: process.cwd(),
+    })?.owner,
+  )
   const pages = createPages(db, { randomToken: () => PageToken.parse("a".repeat(40)) })
   const page = pages.open({
     target: { kind: "server", upstream: "http://localhost:3000", extras: [] },

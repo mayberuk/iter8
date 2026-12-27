@@ -36,6 +36,7 @@ export type Conversation = {
   failQueued(ownerId: OwnerId): ConversationMessage[]
   setFocus(ownerId: OwnerId, pageId: PageId, roundId: RoundId | null): void
   focus(ownerId: OwnerId): Focus | null
+  takeOver(from: OwnerId[], to: OwnerId): void
   chatSetting(page: Page, reachable: boolean): ChatSetting
   setChat(pageId: PageId, enabled: boolean): void
 }
@@ -244,6 +245,29 @@ export function createConversation(
     failQueued: (ownerId) => finishQueued(ownerId, { status: "failed", reason: "session-gone" }),
     setFocus,
     focus,
+    takeOver(from, to) {
+      const owners = JSON.stringify(from)
+      db.query(
+        `UPDATE owner_focus SET owner_id = ? WHERE owner_id = (
+           SELECT owner_id FROM owner_focus WHERE owner_id IN (SELECT value FROM json_each(?))
+           ORDER BY at DESC, rowid DESC LIMIT 1)`,
+      ).run(to, owners)
+      db.query("DELETE FROM owner_focus WHERE owner_id IN (SELECT value FROM json_each(?))").run(
+        owners,
+      )
+      // The key names the owner, so it moves too: a line the resumed session sends again is still
+      // known. IGNORE because two gone owners may both have stored that line.
+      db.query(
+        `UPDATE OR IGNORE messages
+         SET owner_id = ?1, dedupe_key = replace(dedupe_key, owner_id, ?1)
+         WHERE owner_id IN (SELECT value FROM json_each(?2))`,
+      ).run(to, owners)
+      // One copy of such a line now holds the key; the other moves with a key of its own.
+      db.query(
+        `UPDATE messages SET owner_id = ?, dedupe_key = 'moved:' || id
+         WHERE owner_id IN (SELECT value FROM json_each(?))`,
+      ).run(to, owners)
+    },
     chatSetting(page, reachable) {
       const hostname = page.target.kind === "server" ? new URL(page.target.upstream).hostname : null
       const defaultEnabled =
