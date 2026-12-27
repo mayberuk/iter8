@@ -188,6 +188,48 @@ const woken = async (session: AgentSession) => {
 
 const secret = (label: string) => `${label}-${crypto.randomUUID()}`
 
+const lastPairing = async (pair: Pair) =>
+  (await pair.messages()).findLast((message) => message.type === "pairing")?.pairing
+
+test("a session resumed in a new process takes its pages and unclaimed rounds back", async () => {
+  await withPairs(1, async ([pair], service) => {
+    if (pair === undefined) throw new Error("one pair expected")
+    // A busy session is not handed the round, so it is still unclaimed when the process ends.
+    await pair.session.prompt()
+    const before = await pair.sendRound(secret("before-sleep"))
+    const unsent = await pair.draft(secret("unsent"))
+    const owner = (await pair.hello()).state.pairing?.owner
+    await pair.session.exit()
+    await waitFor("the page to see the session gone", async () =>
+      (await lastPairing(pair))?.state.status === "gone" ? true : null,
+    )
+
+    const resumed = await startAgentSession(service, {
+      label: pair.session.label,
+      source: "resume",
+    })
+    try {
+      const started = resumed.events.find((event) => event.event === "started")
+      expect(started?.event === "started" && started.lines).toEqual([
+        formatPointer({ roundId: before.round.id, pageId: pair.pageId, noteCount: 1 }),
+      ])
+      await waitFor("the page to see the session back", async () =>
+        (await lastPairing(pair))?.state.status === "live" ? true : null,
+      )
+      expect(await lastPairing(pair)).toMatchObject({ owner, generation: before.generation })
+
+      const sent = await pair.send([unsent.id], before.generation)
+      expect(sent.outcome).toBe("accepted")
+      if (sent.outcome !== "accepted") return
+      expect(await woken(resumed)).toEqual([
+        formatPointer({ roundId: sent.round.id, pageId: pair.pageId, noteCount: 1 }),
+      ])
+    } finally {
+      await resumed.exit()
+    }
+  })
+}, 60_000)
+
 test("each round's pointer reaches only the session that owns its page", async () => {
   await withPairs(2, async ([a, b]) => {
     if (a === undefined || b === undefined) throw new Error("two pairs expected")

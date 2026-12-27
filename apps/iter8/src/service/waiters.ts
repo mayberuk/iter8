@@ -9,6 +9,8 @@ export type Waiters = {
   arm(ownerId: OwnerId, timeoutMs: number): Promise<WaitOutcome>
   armMod(ownerId: OwnerId, timeoutMs: number, signal?: AbortSignal): Promise<WaitOutcome>
   wake(ownerId: OwnerId): void
+  /** Ends the owner's wait and forgets its mod, for an owner that moved to a new process. */
+  cancel(ownerId: OwnerId): void
   isArmed(ownerId: OwnerId): boolean
   modAttached(ownerId: OwnerId): boolean
   lapsedMods(): OwnerId[]
@@ -57,6 +59,10 @@ export function createWaiters(now: () => number = Date.now): Waiters {
     },
     wake(ownerId) {
       pending.get(ownerId)?.settle("woken")
+    },
+    cancel(ownerId) {
+      pending.get(ownerId)?.settle("cancelled")
+      lastModSettled.delete(ownerId)
     },
     isArmed(ownerId) {
       return pending.has(ownerId) || modAttached(ownerId)

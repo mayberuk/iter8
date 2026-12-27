@@ -56,6 +56,7 @@ export type Inbox = {
   summaries(filter: { ownerId?: OwnerId; pageId?: PageId }): RoundSummary[]
   orphanFor(ownerId: OwnerId): Round[]
   requeuePage(pageId: PageId, ownerId: OwnerId): Round[]
+  requeueOwner(ownerId: OwnerId): Round[]
   /** Rounds still waiting for their owner to take them: queued or announced. */
   unclaimedCount(): number
 }
@@ -149,6 +150,34 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
         `SELECT id, page_id, owner_id, state_json FROM rounds WHERE ${where} ORDER BY ${ROUND_ORDER}`,
       )
       .all(...params)
+  }
+
+  // A requeued round is delivered afresh, so an earlier announcement must not hide it from pending,
+  // even when the new owner is the old one under the same label.
+  function requeue(column: "page_id" | "owner_id", value: string, ownerId: OwnerId): Round[] {
+    const forget = db.query("DELETE FROM announcements WHERE round_id = ?")
+    return roundsWhere(
+      `${column} = ? AND ${stageIn("queued", "announced", "orphaned")}`,
+      value,
+    ).flatMap((row) => {
+      forget.run(row.id)
+      const state = stateOf(row)
+      // Queued to queued is not an edge: a round still queued only changes hands.
+      if (state.stage === "queued") {
+        writeState.run(
+          JSON.stringify({
+            stage: "queued",
+            queuedAt: state.queuedAt,
+            idempotencyKey: state.idempotencyKey,
+            requeuedAt: at(),
+          }),
+          ownerId,
+          row.id,
+        )
+        return readRound(row.id) ?? []
+      }
+      return move(row, { to: "queued" }, ownerId) ?? []
+    })
   }
 
   const captureJson = (note: Note) =>
@@ -425,32 +454,12 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
 
     requeuePage: db.transaction((pageId: PageId, ownerId: OwnerId): Round[] => {
       conversation.setFocus(ownerId, pageId, null)
-      // A requeued round is delivered afresh, so an earlier announcement must not hide it from
-      // pending, even when the new owner is the old one under the same label.
-      const forget = db.query("DELETE FROM announcements WHERE round_id = ?")
-      return roundsWhere(
-        `page_id = ? AND ${stageIn("queued", "announced", "orphaned")}`,
-        pageId,
-      ).flatMap((row) => {
-        forget.run(row.id)
-        const state = stateOf(row)
-        // Queued to queued is not an edge: a round still queued only changes hands.
-        if (state.stage === "queued") {
-          writeState.run(
-            JSON.stringify({
-              stage: "queued",
-              queuedAt: state.queuedAt,
-              idempotencyKey: state.idempotencyKey,
-              requeuedAt: at(),
-            }),
-            ownerId,
-            row.id,
-          )
-          return readRound(row.id) ?? []
-        }
-        return move(row, { to: "queued" }, ownerId) ?? []
-      })
+      return requeue("page_id", pageId, ownerId)
     }),
+
+    requeueOwner: db.transaction((ownerId: OwnerId): Round[] =>
+      requeue("owner_id", ownerId, ownerId),
+    ),
 
     unclaimedCount() {
       return (

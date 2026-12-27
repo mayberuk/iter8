@@ -268,8 +268,16 @@ export function createControlApi(deps: ControlApiDeps) {
 
   return new Hono()
     .post("/hook/start", zValidator("json", HookStart), (c) => {
-      const registered = deps.owners.register(c.req.valid("json"))
+      const start = c.req.valid("json")
+      const revived = deps.owners.revive(start)
+      const registered = deps.owners.register(start)
       const ownerId = registered.owner
+      if (revived) {
+        // Before anything is delivered: the old process's wait or offer must not take a round.
+        deps.waiters.cancel(revived)
+        offers.delete(revived)
+        for (const round of deps.inbox.requeueOwner(revived)) pushRound(round)
+      }
       const pointers = deliver(ownerId, registered.process.label, {
         limit: HOOK_POINTER_CAP,
         skipLeased: true,

@@ -207,6 +207,7 @@ function setup(waiterNow?: () => number) {
 
   return {
     db,
+    starts,
     app,
     client,
     owners,
@@ -912,6 +913,67 @@ describe("send-now hook pointers", () => {
       expect(stdout).toEqual([])
     },
   )
+})
+
+describe("a session resumed in a new process", () => {
+  async function resume(t: ReturnType<typeof setup>, oldPid: number, pid: number, label: string) {
+    t.starts.delete(oldPid)
+    t.starts.set(pid, `linux:1:${pid}`)
+    const response = await t.post("/hook/start", {
+      pid,
+      label,
+      source: "resume",
+      agent: "claude",
+      cwd: projectRoot,
+    })
+    expect(response.status).toBe(200)
+    return (await response.json()) as { pairing: { owner: string }; pointers: unknown[] }
+  }
+
+  test("a wait left by the old process is cancelled and takes no round", async () => {
+    const t = setup()
+    const old = await t.startSession(4821, "larkspur-session")
+    const { page } = await t.openServer(old)
+    const stale = t.app.request(`/hook/wait?pid=${old.pid}&timeoutSeconds=30`)
+    await until("the wait to arm", () => t.waiters.isArmed(old.ownerId))
+
+    const resumed = await resume(t, old.pid, 5000, old.label)
+    expect(resumed.pairing.owner).toBe(old.ownerId)
+    expect(await (await stale).json()).toEqual({ outcome: "cancelled" })
+
+    const round = t.sendRound(page.id, "Tighten the card padding")
+    const next = await t.app.request("/hook/wait?pid=5000&timeoutSeconds=0")
+    expect(await next.json()).toEqual({
+      outcome: "woken",
+      pointers: [{ roundId: round.id, pageId: page.id, noteCount: 1 }],
+    })
+  })
+
+  test("a round the old process was told about and never claimed is told again", async () => {
+    const t = setup()
+    const old = await t.startSession(4821, "larkspur-session")
+    const { page } = await t.openServer(old)
+    const round = t.sendRound(page.id, "Tighten the card padding")
+    await t.post("/hook/prompt", { pid: old.pid })
+    expect(t.inbox.round(round.id)?.state.stage).toBe("announced")
+
+    const resumed = await resume(t, old.pid, 5000, old.label)
+    expect(resumed.pointers).toEqual([{ roundId: round.id, pageId: page.id, noteCount: 1 }])
+  })
+
+  test("a round the old mod was offered and never confirmed is told at once", async () => {
+    const t = setup()
+    const old = await t.startSession(4821, "larkspur-session")
+    const { page } = await t.openServer(old)
+    const round = t.sendRound(page.id, "Tighten the card padding")
+    const offered = await t.app.request(
+      `${AGENT_ROUTES.wait.path}?owner=${old.ownerId}&timeoutSeconds=1&delivery=confirm`,
+    )
+    expect(await offered.json()).toMatchObject({ outcome: "deliver" })
+
+    const resumed = await resume(t, old.pid, 5000, old.label)
+    expect(resumed.pointers).toEqual([{ roundId: round.id, pageId: page.id, noteCount: 1 }])
+  })
 })
 
 describe("hook routes", () => {

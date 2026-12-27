@@ -9,7 +9,7 @@ const STUB = Bun.fileURLToPath(new URL("../stubs/agent-session.ts", import.meta.
 const STARTED_TIMEOUT_MS = 15_000
 const REPLY_TIMEOUT_MS = 30_000
 
-export type AgentSessionOptions = { label?: string; cliCommand?: string[] }
+export type AgentSessionOptions = { label?: string; source?: HookSource; cliCommand?: string[] }
 
 export type HookRun = { exitCode: number; stdout: string; stderr: string; timedOut: boolean }
 
@@ -55,7 +55,8 @@ export async function startAgentSession(
 ): Promise<AgentSession> {
   let label = options.label ?? crypto.randomUUID()
   const command = options.cliCommand ?? service.env.command ?? cliCommand()
-  const child = Bun.spawn([process.execPath, STUB, label, ...command], {
+  const source = options.source ?? "startup"
+  const child = Bun.spawn([process.execPath, STUB, label, source, ...command], {
     env: childEnv(service.env),
     stdin: "pipe",
     stdout: "pipe",

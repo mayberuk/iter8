@@ -816,3 +816,111 @@ describe("sweep", () => {
     expect(reopened.sweep()).toEqual([])
   })
 })
+
+describe("revive", () => {
+  const resume = (pid: number, overrides: Partial<RegisterOwner> = {}) =>
+    input(pid, { source: "resume", ...overrides })
+
+  test.each(["ended", "crashed", "replaced"] as const)(
+    "an owner gone as %s takes the new process of its session and keeps its pages",
+    (how) => {
+      const { db, starts, owners } = setup()
+      starts.set(100, "s1")
+      const first = owners.register(input(100)).owner
+      const page = insertPage(db, "web-app")
+      const generation = owners.pairPage(page, first)
+      if (how === "ended") owners.end(100, "first", "other")
+      if (how === "crashed") starts.delete(100)
+      if (how === "replaced") starts.set(100, "s1-recycled")
+
+      starts.set(200, "s2")
+      expect(owners.revive(resume(200))).toBe(first)
+      const pairing = owners.register(resume(200))
+
+      expect(pairing).toMatchObject({
+        owner: first,
+        process: { pid: 200, startedAt: "s2", label: "first" },
+        state: live,
+        relabelPending: false,
+      })
+      expect(owners.pagesOf(first)).toEqual([page])
+      expect(owners.checkGeneration(page, generation)).toBe(true)
+      expect(owners.byPid(200)).toBe(first)
+    },
+  )
+
+  test.each<[string, Partial<RegisterOwner>]>([
+    ["a process that was not resumed", { source: "startup" }],
+    ["a clear", { source: "clear" }],
+    ["a compact", { source: "compact" }],
+    ["a fork, which has its own session id", { label: "forked" }],
+    ["another agent", { agent: "codex" }],
+  ])("%s revives nothing", (_, overrides) => {
+    const { starts, owners } = setup()
+    starts.set(100, "s1")
+    owners.register(input(100))
+    owners.end(100, "first", "other")
+    starts.set(200, "s2")
+    expect(owners.revive(resume(200, overrides))).toBeNull()
+  })
+
+  test("an owner that is still live, or cannot be checked, is never taken over", () => {
+    const { starts, owners } = setup()
+    starts.set(100, "s1")
+    owners.register(input(100))
+    starts.set(200, "s2")
+    expect(owners.revive(resume(200))).toBeNull()
+
+    owners.register(input(300, { label: "unreadable" }))
+    expect(owners.revive(resume(200, { label: "unreadable" }))).toBeNull()
+  })
+
+  test("a process with no readable start time revives nothing", () => {
+    const { starts, owners } = setup()
+    starts.set(100, "s1")
+    owners.register(input(100))
+    owners.end(100, "first", "other")
+    expect(owners.revive(resume(200))).toBeNull()
+  })
+
+  test("of two processes resuming one session, the first gets the pages", () => {
+    const { db, starts, owners } = setup()
+    starts.set(100, "s1")
+    const first = owners.register(input(100)).owner
+    const page = insertPage(db, "web-app")
+    owners.pairPage(page, first)
+    starts.delete(100)
+
+    starts.set(200, "s2")
+    starts.set(300, "s3")
+    expect(owners.revive(resume(200))).toBe(first)
+    owners.register(resume(200))
+    expect(owners.revive(resume(300))).toBeNull()
+    const second = owners.register(resume(300)).owner
+
+    expect(second).not.toBe(first)
+    expect(owners.pagesOf(first)).toEqual([page])
+    expect(owners.pagesOf(second)).toEqual([])
+  })
+
+  // A store written before owners were revived holds one gone owner per resume of a session.
+  test("pages left on several gone owners of one session all move to the one revived", () => {
+    const { db, starts, owners } = setup()
+    starts.set(100, "s1")
+    const older = owners.register(input(100)).owner
+    const olderPage = insertPage(db, "older-page")
+    const olderGeneration = owners.pairPage(olderPage, older)
+    starts.delete(100)
+
+    starts.set(200, "s2")
+    const newer = owners.register(input(200)).owner
+    const newerPage = insertPage(db, "newer-page")
+    owners.pairPage(newerPage, newer)
+    starts.delete(200)
+
+    starts.set(300, "s3")
+    expect(owners.revive(resume(300))).toBe(newer)
+    expect(owners.pagesOf(newer)).toEqual([newerPage, olderPage])
+    expect(owners.checkGeneration(olderPage, olderGeneration)).toBe(false)
+  })
+})

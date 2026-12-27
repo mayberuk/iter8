@@ -70,6 +70,8 @@ export type OwnersDeps = {
 }
 
 export type Owners = {
+  /** Gives a resumed session's new process its gone owner; call it before `register`. */
+  revive(input: RegisterOwner): OwnerId | null
   register(input: RegisterOwner): Pairing
   end(pid: number, label: string, reason: HookEndReason): Pairing | null
   byPid(pid: number): OwnerId | null
@@ -124,6 +126,9 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
     "SELECT * FROM owners WHERE pid = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
   )
   const selectAll = db.query<OwnerRow, []>("SELECT * FROM owners ORDER BY created_at, rowid")
+  const selectBySession = db.query<OwnerRow, [string, string]>(
+    "SELECT * FROM owners WHERE agent = ? AND label = ? ORDER BY created_at DESC, rowid DESC",
+  )
   const selectOwnerGeneration = db.query<{ generation: number | null }, [string]>(
     "SELECT MAX(generation) AS generation FROM pages WHERE owner_id = ?",
   )
@@ -219,6 +224,31 @@ export function createOwners(db: Database, deps: OwnersDeps): Owners {
   }
 
   return {
+    // RuCode ends an idle thread's process and resumes the session in a new one, where only the
+    // session id still matches. A fork or a clear has an id of its own.
+    revive(input) {
+      if (input.source !== "resume") return null
+      const startedAt = deps.processStart(input.pid)
+      if (startedAt === null) return null
+      return db.transaction(() => {
+        if (selectByIdentity.get(input.pid, startedAt)) return null
+        const namesakes = selectBySession.all(input.agent, input.label)
+        if (namesakes.some((row) => checkedState(row).status !== "gone")) return null
+        const [latest, ...older] = namesakes
+        if (!latest) return null
+        db.query(
+          "UPDATE owners SET pid = ?, started_at = ?, cwd = ?, busy = 0, relabel_pending = 0, gone_reason = NULL WHERE id = ?",
+        ).run(input.pid, startedAt, input.cwd, latest.id)
+        for (const { id } of older) {
+          db.query(
+            "UPDATE pages SET owner_id = ?, generation = generation + 1 WHERE owner_id = ?",
+          ).run(latest.id, id)
+          db.query("UPDATE rounds SET owner_id = ? WHERE owner_id = ?").run(latest.id, id)
+        }
+        return OwnerId.parse(latest.id)
+      })()
+    },
+
     register(input) {
       const readable = deps.processStart(input.pid)
       return db.transaction(() => {
