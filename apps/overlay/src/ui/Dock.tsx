@@ -1,5 +1,4 @@
 import {
-  IdempotencyKey,
   type LiveSession,
   type OverlayBoot,
   OverlayPrefs,
@@ -11,6 +10,7 @@ import {
 import { useComputed } from "@preact/signals"
 import type { JSX } from "preact"
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks"
+import { newIdempotencyKey } from "../idempotency-key"
 import {
   backgroundWords,
   buildSendRequest,
@@ -177,10 +177,7 @@ export function useSendRound(): {
     const noteIds = model.draftOrder.value
     // A retry of the same drafts reuses its key, so a send that landed before a dropped reply is not sent twice.
     const revision = JSON.stringify([pairing.generation, model.orderedDrafts.value])
-    const key =
-      sending.key?.revision === revision
-        ? sending.key.key
-        : IdempotencyKey.parse(crypto.randomUUID())
+    const key = sending.key?.revision === revision ? sending.key.key : newIdempotencyKey()
     sending.key = { revision, key }
     sending.inFlight = true
     try {

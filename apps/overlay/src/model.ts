@@ -8,7 +8,7 @@ import {
   type ConversationMessage,
   type DraftBody,
   HelloResult,
-  IdempotencyKey,
+  type IdempotencyKey,
   type Intent,
   type LiveSession,
   MESSAGE_MAX_CHARS,
@@ -41,6 +41,7 @@ import {
   type PostFailure,
   settlePending,
 } from "./conversation"
+import { newIdempotencyKey } from "./idempotency-key"
 
 export const Mode = z.enum(["idle", "pick", "region", "shot", "markup", "compose"])
 export type Mode = z.infer<typeof Mode>
@@ -700,7 +701,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
       !current
     )
       return null
-    const key = IdempotencyKey.parse(crypto.randomUUID())
+    const key = newIdempotencyKey()
     batch(() => {
       pendingMessages.value = [
         ...pendingMessages.value,

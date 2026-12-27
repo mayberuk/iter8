@@ -8,6 +8,10 @@ For earlier history, see the git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- Send and page chat work on a page opened over plain HTTP from another device, such as a phone on the same network. They failed there because browsers only offer `crypto.randomUUID` on HTTPS and on the machine itself.
+
 ## [0.5.2] - 2026-12-22
 
 ### Fixed
