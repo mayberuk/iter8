@@ -546,26 +546,30 @@
   .dock:not(.bar) .vr {
     margin: 0 2px;
   }
-  .dock:not(.bar) .stword .w {
+  /* A phone has no hover text, so a state with no icon keeps its word, in the compact toolbar too. */
+  .dock:is(.s-gone, .s-unattached, .s-background) .stword:not(:has(svg)) {
+    display: inline-flex;
+  }
+  .dock:is(.s-gone, .s-unattached, .s-background) .stword .w {
+    display: block;
     max-width: 8ch;
     line-height: 1.15;
     white-space: normal;
   }
-  .dock:not(.bar) :is(.where, .rl, .proj, .send span),
-  .dock:not(.bar):is(.s-busy, .s-delivered) .stword .w {
-    display: none;
-  }
-  /* A phone has no hover text, so a state with no icon keeps its word and gives up Collapse. */
   .dock:not(.bar):is(.s-gone, .s-unattached, .s-background) > .iconbtn:last-child {
     display: none;
   }
-  .dock:not(.bar).s-background .stword .w {
+  .dock.s-background .stword .w {
     max-width: none;
     font-size: 0;
   }
-  .dock:not(.bar).s-background .stword .w::after {
+  .dock.s-background .stword .w::after {
     content: "running";
     font-size: 12px;
+  }
+  .dock:not(.bar) :is(.where, .rl, .proj, .send span),
+  .dock:not(.bar):is(.s-busy, .s-delivered) .stword .w {
+    display: none;
   }
   .dock:not(.bar):not(.hidden) .idn .sheen {
     display: none;
