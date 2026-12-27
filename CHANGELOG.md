@@ -8,6 +8,11 @@ For earlier history, see the git tags.
 
 ## [Unreleased]
 
+### Fixed
+
+- Send works on a page opened over plain HTTP from another device, such as a phone on the same network. It failed there because browsers only offer `crypto.randomUUID` on HTTPS and on the machine itself. Page chat and the session list can still be refused there, because the browser sends no `Origin` on those read requests.
+- With the round sheet closed, the toolbar fits a phone-width screen. Below 480px it hides the session name, the round number and the word on the Send button; before, its left side was off the screen. A state with no icon, such as an ended session, keeps its word.
+
 ## [0.5.2] - 2026-12-22
 
 ### Fixed

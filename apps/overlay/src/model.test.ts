@@ -1041,6 +1041,14 @@ describe("conversation loading", () => {
           olderLoading: false,
         })
       })
+  test("a chat message can be posted where crypto.randomUUID is missing", () => {
+    Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true })
+    try {
+      expect(PostMessageRequest.safeParse(chatModel().beginPost("hello")).success).toBe(true)
+    } finally {
+      Reflect.deleteProperty(crypto, "randomUUID")
+    }
+  })
   test("older loads use oldest id, merge, settle, fail and retry one request at a time", () => {
     const m = chatModel()
     const request = PostMessageRequest.parse(m.beginPost("hello"))
