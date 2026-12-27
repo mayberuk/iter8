@@ -84,6 +84,8 @@ function anchorXY(anchor: DockAnchor, width: number, height: number, sheetOpen: 
   const y = { t: MARGIN, m: (vh - height) / 2, b: vh - height - MARGIN }[v]
   if (sheetOpen && v !== "m") x = Math.min(x, vw - SHEET_CLEARANCE - width)
   if (sheetOpen && v === "m" && h === "r") x = vw - SHEET_CLEARANCE - width
+  // With no room beside the sheet, the dock stays on screen and passes under it.
+  if (sheetOpen) x = Math.max(x, MARGIN)
   return { x, y }
 }
 
