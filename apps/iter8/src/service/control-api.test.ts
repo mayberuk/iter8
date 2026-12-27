@@ -72,7 +72,14 @@ function setup(waiterNow?: () => number) {
   databases.push(db)
   const starts = new Map<number, string>([[cliPid, "linux:1:9001"]])
   const now = () => new Date(Date.UTC(2026, 9, 9, 18, 0, 0))
-  const owners = createOwners(db, { processStart: (pid) => starts.get(pid) ?? null, now })
+  // A start time the next read of a pid returns once, as when the pid is reused right after it.
+  const staleRead = new Map<number, string>()
+  const processStart = (pid: number) => {
+    const stale = staleRead.get(pid)
+    staleRead.delete(pid)
+    return stale ?? starts.get(pid) ?? null
+  }
+  const owners = createOwners(db, { processStart, now })
   let tokens = 0
   const pages = createPages(db, {
     randomToken: () => PageToken.parse(`token${String(++tokens).padStart(40, "0")}`),
@@ -211,6 +218,7 @@ function setup(waiterNow?: () => number) {
   return {
     db,
     starts,
+    staleRead,
     app,
     client,
     owners,
@@ -1090,6 +1098,41 @@ describe("a session resumed in a new process", () => {
     expect(pointers.map(({ roundId }) => roundId)).toEqual([round.id])
   })
 
+  test("a start hook whose process id is reused while it is served leaves all to the new process", async () => {
+    const t = setup()
+    const old = await t.startSession(oldPid, label)
+    const { page } = await t.openServer(old)
+    const rounds = sendSix(t, page.id)
+    expect(await offer(t, old.ownerId)).toEqual(rounds)
+
+    t.starts.set(oldPid, "linux:1:resumed")
+    t.staleRead.set(oldPid, `linux:1:${oldPid}`)
+    const late = await postHook("start")(t, `linux:1:${oldPid}`)
+    expect(await late.json()).toMatchObject({ pairing: { owner: old.ownerId }, pointers: [] })
+    expect(t.owners.pagesOf(old.ownerId)).toEqual([page.id])
+
+    const { pointers } = await resume(t, oldPid)
+    expect(pointers.map(({ roundId }) => roundId)).toEqual(rounds.slice(0, 5))
+    expect(await prompt(t, oldPid)).toEqual(rounds.slice(5))
+  })
+
+  test.each(["prompt", "end"])(
+    "a late %s hook whose process id is reused while it is served does not touch the new owner",
+    async (hook) => {
+      const t = setup()
+      const old = await t.startSession(oldPid, label)
+      const { page } = await t.openServer(old)
+      const rounds = sendSix(t, page.id)
+      const resumed = await resume(t, oldPid)
+
+      t.staleRead.set(oldPid, `linux:1:${oldPid}`)
+      const late = await postHook(hook)(t, `linux:1:${oldPid}`)
+      expect(await late.json()).toEqual(hook === "prompt" ? { pointers: [] } : { ok: true })
+      expect(t.owners.state(resumed.owner)).toEqual({ status: "live" })
+      expect(await prompt(t, oldPid)).toEqual(rounds.slice(5))
+    },
+  )
+
   test("a hook that names its own start time is served", async () => {
     const t = setup()
     const session = await t.startSession(oldPid, label)
@@ -1753,13 +1796,15 @@ describe("agent routes", () => {
       const t = setup()
       const previousOwner =
         status === "unknown"
-          ? t.owners.register({
-              pid: 4821,
-              label: "first-session",
-              source: "startup",
-              agent: "claude",
-              cwd: projectRoot,
-            }).owner
+          ? OwnerId.parse(
+              t.owners.register({
+                pid: 4821,
+                label: "first-session",
+                source: "startup",
+                agent: "claude",
+                cwd: projectRoot,
+              })?.owner,
+            )
           : (await t.startSession(4821, "first-session")).ownerId
       const second = await t.startSession(5133, "second-session")
       const initial = await t.post("/open", {

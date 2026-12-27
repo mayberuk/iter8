@@ -12,7 +12,13 @@ import {
 import type { Subprocess } from "bun"
 import fc from "fast-check"
 import { openStore } from "../store/db"
-import { createOwners, nextPairingState, type OwnerEvent, type RegisterOwner } from "./owners"
+import {
+  createOwners,
+  nextPairingState,
+  type OwnerEvent,
+  type Owners,
+  type RegisterOwner,
+} from "./owners"
 import { readProcessStart } from "./process-identity"
 
 const children: Subprocess[] = []
@@ -26,6 +32,18 @@ afterEach(async () => {
   for (const db of stores.splice(0)) db.close()
 })
 
+/** Registers with no start time named, which is never refused. */
+function accepting(owners: Owners) {
+  return {
+    ...owners,
+    register(...args: Parameters<Owners["register"]>): Pairing {
+      const pairing = owners.register(...args)
+      if (!pairing) throw new Error(`Pid ${args[0].pid} was refused`)
+      return pairing
+    },
+  }
+}
+
 function setup() {
   const db = openStore(":memory:")
   stores.push(db)
@@ -34,7 +52,7 @@ function setup() {
     processStart: (pid) => starts.get(pid) ?? null,
     now: () => new Date("2026-10-09T12:00:00.000Z"),
   })
-  return { db, starts, owners }
+  return { db, starts, owners: accepting(owners) }
 }
 
 function input(pid: number, overrides: Partial<RegisterOwner> = {}): RegisterOwner {
@@ -516,7 +534,9 @@ describe("liveness", () => {
   test("a real child process is live while running and crashed once killed", async () => {
     const db = openStore(":memory:")
     stores.push(db)
-    const owners = createOwners(db, { processStart: readProcessStart, now: () => new Date() })
+    const owners = accepting(
+      createOwners(db, { processStart: readProcessStart, now: () => new Date() }),
+    )
     const child = Bun.spawn(["sleep", "30"], {
       stdin: "ignore",
       stdout: "ignore",

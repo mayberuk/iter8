@@ -272,13 +272,11 @@ export function createControlApi(deps: ControlApiDeps) {
   return new Hono()
     .post("/hook/start", zValidator("json", HookStart), (c) => {
       const start = c.req.valid("json")
-      if (deps.owners.pidReused(start.pid, start.startedAt)) {
-        return c.text(`Pid ${start.pid} now belongs to another process`, 404)
-      }
       let moved: Round[] = []
       const registered = deps.owners.register(start, (from, to) => {
         moved = deps.inbox.takeOver(from, to)
       })
+      if (!registered) return c.text(`Pid ${start.pid} now belongs to another process`, 404)
       const ownerId = registered.owner
       for (const round of moved) pushRound(round)
       const pointers = deliver(ownerId, registered.process.label, {
@@ -342,7 +340,7 @@ export function createControlApi(deps: ControlApiDeps) {
     })
     .post("/hook/end", zValidator("json", HookEnd), (c) => {
       const { pid, startedAt, label, reason } = c.req.valid("json")
-      const pairing = deps.owners.byPid(pid, startedAt) && deps.owners.end(pid, label, reason)
+      const pairing = deps.owners.end(pid, label, reason, startedAt)
       if (!pairing) return c.text(`No owner registered for pid ${pid}`, 404)
       if (pairing.state.status === "gone") {
         for (const round of deps.inbox.orphanFor(pairing.owner)) pushRound(round)

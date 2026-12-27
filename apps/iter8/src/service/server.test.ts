@@ -13,6 +13,7 @@ import {
   MachineId,
   OVERLAY_PREFIX,
   OverlayBoot,
+  OwnerId,
   PageToken,
   PairingGeneration,
   PROTOCOL_VERSION,
@@ -560,13 +561,15 @@ describe("websockets", () => {
     const { openServer, overlay } = await startDefault()
     const record = openServer(startUpstream("primary").url)
     const pageId = record.page.id
-    const owner = overlay.owners.register({
-      pid: 4821,
-      label: "session-a",
-      source: "startup",
-      agent: "claude",
-      cwd: "/project",
-    }).owner
+    const owner = OwnerId.parse(
+      overlay.owners.register({
+        pid: 4821,
+        label: "session-a",
+        source: "startup",
+        agent: "claude",
+        cwd: "/project",
+      })?.owner,
+    )
     const generation = overlay.owners.pairPage(pageId, owner)
     const draft = overlay.inbox.createDraft(
       pageId,
