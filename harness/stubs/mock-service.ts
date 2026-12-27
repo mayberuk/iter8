@@ -338,20 +338,22 @@ export async function startMockService(options: MockServiceOptions) {
       if (!pairing) {
         return reply(R.send.response, { outcome: "refused", reason: "no-pairing", pairing: null })
       }
-      const reason =
-        pairing.state.status === "gone"
-          ? "session-gone"
-          : send.generation !== pairing.generation
-            ? "stale-generation"
-            : null
-      if (reason) return reply(R.send.response, { outcome: "refused", reason, pairing })
+      if (send.generation !== pairing.generation) {
+        return reply(R.send.response, { outcome: "refused", reason: "stale-generation", pairing })
+      }
       const notes = send.noteIds.flatMap((id) => drafts.get(id) ?? [])
       if (notes.length !== send.noteIds.length) return c.body(null, 404)
       const round = Round.parse({
         id: `R${roundCounter++}`,
         pageId,
         owner: pairing.owner,
-        state: { stage: "queued", queuedAt: now(), idempotencyKey: send.idempotencyKey },
+        state: {
+          queuedAt: now(),
+          idempotencyKey: send.idempotencyKey,
+          ...(pairing.state.status === "gone"
+            ? { stage: "orphaned", orphanedAt: now() }
+            : { stage: "queued" }),
+        },
         notes,
       })
       rounds.push(round)

@@ -3,6 +3,7 @@ import {
   type OverlayBoot,
   OverlayPrefs,
   type OwnerId,
+  type Pairing,
   type Round,
   type RoundId,
   type SendResult,
@@ -18,6 +19,8 @@ import {
   type DockState,
   type Mode,
   nextRoundNumber,
+  SAVED_HINT,
+  type sendBlockedReason,
   sessionName,
   type ToastTone,
 } from "../model"
@@ -155,7 +158,7 @@ export function useSendRound(): {
   sendNow: () => Promise<void>
   nudge: (round: Round) => Promise<void>
   nowAvailable: boolean
-  blocked: "no-pairing" | "gone" | "empty" | null
+  blocked: ReturnType<typeof sendBlockedReason>
   label: "Send" | "Queue"
 } {
   const { model, connection } = useOverlay()
@@ -193,7 +196,7 @@ export function useSendRound(): {
         return
       }
       model.applySendResult(result)
-      if (andNow && result.outcome === "accepted")
+      if (andNow && result.outcome === "accepted" && result.round.state.stage !== "orphaned")
         await requestNow(
           result.round,
           `Round ${result.round.id.slice(1)} queued — couldn't send it now`,
@@ -299,7 +302,8 @@ function SessionMenu() {
       <h4>{heading}</h4>
       {state === "gone" ? (
         <p>
-          {model.name.value} · {model.where.value} is gone. Attach this page to:
+          {model.name.value} · {model.where.value} is gone. Notes you send are saved, and delivered
+          if it runs again or you attach this page to:
         </p>
       ) : null}
       {sessions.length ? (
@@ -347,12 +351,16 @@ function Notices() {
           </div>
         ),
       )}
-      {orphaned.map((round) => (
-        <div key={round.id} class="pop on notice" role="status">
-          <span>Round {round.id.slice(1)} wasn't delivered</span>
+      {orphaned.length ? (
+        <div key="orphaned" class="pop on notice" role="status">
+          <span>
+            {orphaned.length === 1 ? "Round" : "Rounds"}{" "}
+            {orphaned.map((round) => round.id.slice(1)).join(", ")} saved, not delivered yet.{" "}
+            {SAVED_HINT}
+          </span>
           {sessions.length ? <SessionRows sessions={sessions} current={null} /> : null}
         </div>
-      ))}
+      ) : null}
     </>
   )
 }
@@ -444,14 +452,14 @@ const STATE_WORD: Partial<Record<DockState, string>> = {
 
 function sendTip(
   blocked: ReturnType<typeof useSendRound>["blocked"],
-  busy: boolean,
+  status: Pairing["state"]["status"] | undefined,
   listener: "armed" | "none" | undefined,
   name: string,
 ): string {
-  if (blocked === "gone") return "Session ended — reattach first"
   if (blocked === "no-pairing") return "Attach this page to a session first"
   if (blocked === "empty") return "Nothing in this round yet"
-  if (busy) return `Delivers when ${name}’s turn ends`
+  if (status === "gone") return "Session ended — saves the round, not delivered yet"
+  if (status === "busy") return `Delivers when ${name}’s turn ends`
   if (listener === "none") return `Queued until your next prompt in ${name}`
   return `Wakes ${name} now`
 }
@@ -511,7 +519,7 @@ export function Dock() {
       : pairing?.state.status === "background" && state === "background"
         ? backgroundWords(pairing.state)
         : (STATE_WORD[state] ?? null)
-  const tip = sendTip(blocked, pairing?.state.status === "busy", pairing?.listener, name)
+  const tip = sendTip(blocked, pairing?.state.status, pairing?.listener, name)
 
   const previousCount = useRef(count)
   useEffect(() => {

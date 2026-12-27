@@ -393,9 +393,6 @@ p.cv-text {
 .cv-round.done .sg {
   color: var(--keep-t);
 }
-.cv-round.failed .sg {
-  color: var(--fix-t);
-}
 .cv-round:not(.live) .sg * {
   animation: none;
 }

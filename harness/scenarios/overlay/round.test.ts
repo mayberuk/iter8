@@ -323,13 +323,17 @@ describe("round sheet: this round", () => {
       pageState: THREE,
     })
     const sheet = await openSheet(o)
-    expect(await sheet.getByRole("button", { name: "Send round" }).isDisabled()).toBe(true)
+    expect(await sheet.getByRole("button", { name: "Send round" }).isEnabled()).toBe(true)
     expect(await sheet.getByRole("heading", { name: "Session ended" }).isVisible()).toBe(true)
+    expect(await sheet.locator(".sh-f").innerText()).toContain(
+      "Send saves this round. This session gets it if it runs again, or attach the page to another.",
+    )
+    expect(await sheet.locator(".sh-f").innerText()).not.toContain("Wakes")
     const row = sheet.getByRole("button", { name: "Attach to larkspur" })
     await until("the live session row", () => row.isVisible())
     await row.click()
-    await until("Send to come back", () =>
-      sheet.getByRole("button", { name: "Send round" }).isEnabled(),
+    await until("the ended box to go", () =>
+      sheet.getByRole("heading", { name: "Session ended" }).isHidden(),
     )
     const attaches = o.mock
       .requests()
@@ -577,7 +581,7 @@ describe("round sheet: history", () => {
     expect(await reply.innerText()).toContain(`answered ${answered}`)
   }, 30_000)
 
-  test("a round pushed as orphaned turns into Not delivered with the sessions to attach", async () => {
+  test("a round pushed as orphaned turns into Not delivered yet with the sessions to attach", async () => {
     const o = await open({
       pairing: GONE,
       liveSessions: [GONE_SESSION, OTHER],
@@ -590,7 +594,7 @@ describe("round sheet: history", () => {
     expect(await sheet.getByRole("button", { name: "Attach to larkspur" }).count()).toBe(0)
 
     await pushUntil(o, { type: "round", round: ORPHANED }, () =>
-      sheet.getByRole("status", { name: "Not delivered" }).isVisible(),
+      sheet.getByRole("status", { name: "Not delivered yet" }).isVisible(),
     )
     await until("the live session row", () =>
       sheet.getByRole("button", { name: "Attach to larkspur" }).isVisible(),
@@ -605,15 +609,15 @@ describe("round sheet: history", () => {
     })
     const sheet = await openSheet(o, "history")
     await until("the outcome", () =>
-      sheet.getByRole("status", { name: "Not delivered" }).isVisible(),
+      sheet.getByRole("status", { name: "Not delivered yet" }).isVisible(),
     )
-    expect(await sheet.getByRole("status", { name: "failed", exact: true }).isVisible()).toBe(true)
-    expect(
-      await sheet
-        .getByRole("status", { name: "Not delivered" })
-        .getByText("Not delivered — larkspur ended before picking this up")
-        .count(),
-    ).toBe(1)
+    expect(await sheet.getByRole("status", { name: "failed", exact: true }).count()).toBe(0)
+    expect(await sheet.getByRole("status", { name: "Not delivered yet" }).count()).toBe(1)
+    expect(await sheet.innerText()).toContain(
+      "Saved, not delivered yet\nThis session gets it if it runs again, or attach the page to another.",
+    )
+
+    expect(await sheet.locator(".when").innerText()).toMatch(/^sent [^·]+ · not delivered [^·]+$/)
 
     const row = sheet.getByRole("button", { name: "Attach to larkspur" })
     await until("the live session row", () => row.isVisible())
@@ -920,7 +924,7 @@ describe("round sheet: header, summary and rows", () => {
     )
   }, 30_000)
 
-  test("a session that ends while the sheet is open disables Send at once, and a new pairing enables it", async () => {
+  test("a session that ends while the sheet is open says so and keeps Send, and a lost pairing disables it", async () => {
     const o = await open({ pairing: LIVE, pageState: THREE })
     const sheet = await openSheet(o)
     const send = sheet.getByRole("button", { name: "Send round" })
@@ -929,8 +933,7 @@ describe("round sheet: header, summary and rows", () => {
     await pushUntil(o, { type: "pairing", pairing: GONE }, () =>
       sheet.getByRole("heading", { name: "Session ended" }).isVisible(),
     )
-    expect(await send.isDisabled()).toBe(true)
-    await send.click({ force: true, timeout: 1000 }).catch(() => {})
+    expect(await send.isEnabled()).toBe(true)
 
     await pushUntil(o, { type: "pairing", pairing: null }, () =>
       sheet.getByRole("heading", { name: "Not attached" }).isVisible(),
@@ -1047,8 +1050,8 @@ describe("round sheet: history in detail", () => {
       },
       {
         title: "Round 11",
-        outcome: "Not delivered",
-        ticks: ["failed"],
+        outcome: "Not delivered yet",
+        ticks: ["queued"],
         name: "Agent",
         where: [],
         time: `· ${strangerAt}`,

@@ -18,6 +18,7 @@ import {
   type PostMessageResult,
   ROUND_TRANSITIONS,
   Round,
+  RoundId,
   type RoundStage,
   type SendNowResult,
   SendResult,
@@ -111,14 +112,7 @@ describe("displayNoteState", () => {
     expect(displayNoteState(queuedRound, openNote)).toBe("queued")
     expect(displayNoteState({ ...round, state: announcedState }, openNote)).toBe("delivered")
     expect(displayNoteState(round, openNote)).toBe("working")
-    expect(displayNoteState(orphanedRound, openNote)).toBe("failed")
-  })
-
-  test("an orphaned round displays its open notes as failed", () => {
-    for (const roundNote of orphanedRound.notes) {
-      expect(roundNote.resolution.status).toBe("open")
-      expect(displayNoteState(orphanedRound, roundNote)).toBe("failed")
-    }
+    expect(displayNoteState(orphanedRound, openNote)).toBe("queued")
   })
 
   test("a note's resolution beats the round stage", () => {
@@ -286,9 +280,10 @@ describe("backgroundWords", () => {
 })
 
 describe("sendBlockedReason", () => {
-  test("absent, gone and empty each name their reason, and a live round with drafts is open", () => {
+  test("absent and empty each name their reason, and a round with drafts is open even when gone", () => {
     expect(sendBlockedReason(null, 3)).toBe("no-pairing")
-    expect(sendBlockedReason(gonePairing, 3)).toBe("gone")
+    expect(sendBlockedReason(gonePairing, 3)).toBeNull()
+    expect(sendBlockedReason(gonePairing, 0)).toBe("empty")
     expect(sendBlockedReason(pairing, 0)).toBe("empty")
     expect(sendBlockedReason(pairing, 1)).toBeNull()
     expect(sendBlockedReason({ ...pairing, state: { status: "unknown" } }, 1)).toBeNull()
@@ -314,7 +309,7 @@ describe("sendBlockedReason", () => {
     }),
   )
 
-  test("property: Send is never enabled while the pairing is gone or absent", () => {
+  test("property: Send is blocked exactly while the pairing is absent or nothing is in the round", () => {
     fc.assert(
       fc.property(fc.array(step, { maxLength: 40 }), (steps) => {
         const m = model()
@@ -336,10 +331,9 @@ describe("sendBlockedReason", () => {
               pairing: s.state ? { ...pairing, state: s.state } : null,
             })
           const current = m.pairing.value
-          if (current === null) expect(m.sendBlocked.value).toBe("no-pairing")
-          else if (current.state.status === "gone") expect(m.sendBlocked.value).toBe("gone")
-          if (current === null || current.state.status === "gone")
-            expect(sendBlockedReason(current, m.drafts.value.length)).not.toBeNull()
+          expect(m.sendBlocked.value).toBe(
+            current === null ? "no-pairing" : m.drafts.value.length === 0 ? "empty" : null,
+          )
         }
       }),
     )
@@ -379,8 +373,8 @@ describe("roundOutcome", () => {
     expect(roundOutcome(working)).toEqual({ label: "3 in progress", tone: "open" })
   })
 
-  test("an orphaned round reads Not delivered with the failed tone", () => {
-    expect(roundOutcome(orphanedRound)).toEqual({ label: "Not delivered", tone: "failed" })
+  test("an orphaned round reads Not delivered yet, waiting rather than failed", () => {
+    expect(roundOutcome(orphanedRound)).toEqual({ label: "Not delivered yet", tone: "open" })
   })
 })
 
@@ -469,6 +463,20 @@ describe("applyRound", () => {
     ])
   })
 
+  test("a late reply that the round was orphaned never undoes its requeue", () => {
+    const requeuedAt = (iso: string) =>
+      Round.parse({
+        ...queuedRound,
+        id: orphanedRound.id,
+        state: { ...queuedRound.state, requeuedAt: iso },
+      })
+    const after = requeuedAt("2026-10-09T18:41:00.000Z")
+    expect(applyRound([after], orphanedRound)).toEqual([after])
+    expect(applyRound([requeuedAt("2026-10-09T18:21:00.000Z")], orphanedRound)).toEqual([
+      orphanedRound,
+    ])
+  })
+
   const stages = ["draft", "queued", "announced", "claimed", "orphaned"] as const
   const update = fc.record({
     stage: fc.constantFrom(...stages),
@@ -497,7 +505,7 @@ describe("applyRound", () => {
         stage: "orphaned",
         queuedAt: queued.queuedAt,
         idempotencyKey: queued.idempotencyKey,
-        orphanedAt: "2026-10-09T18:03:00.000Z",
+        orphanedAt: "2026-10-09T20:00:00.000Z",
       },
     }[stage]
     return Round.parse({ ...queuedRound, state })
@@ -773,9 +781,7 @@ describe("server messages", () => {
     m.applyServerMessage({ type: "round", round: queuedRound })
     expect(m.toasts.value).toHaveLength(0)
     m.applyServerMessage({ type: "round", round: R13 })
-    expect(m.toasts.value.map((toast) => toast.text)).toEqual([
-      "Round 13 not delivered — larkspur ended before picking this up",
-    ])
+    expect(m.toasts.value.map((toast) => toast.text)).toEqual(["Round 13 saved, not delivered yet"])
     m.applyServerMessage({ type: "round", round: R13 })
     expect(m.toasts.value).toHaveLength(1)
   })
@@ -959,8 +965,41 @@ describe("send and attach results", () => {
     m.applySendResult(SendResult.parse(sendRefusedJson))
     expect(m.draftOrder.value).toEqual([NoteId.parse("N14")])
     expect(m.pairing.value?.state).toEqual({ status: "gone", reason: "crashed" })
-    expect(m.sendBlocked.value).toBe("gone")
     expect(m.toasts.value).toHaveLength(1)
+  })
+
+  const kept = { ...orphanedRound, id: RoundId.parse("R40") }
+  const SAVED = {
+    text: "Round 40 saved, not delivered yet",
+    tone: "amber" as const,
+  }
+  const toastsOf = (m: ReturnType<typeof model>) =>
+    m.toasts.value.map(({ text, tone }) => ({ text, tone }))
+
+  test.each([
+    ["reply first", ["reply", "push"]],
+    ["push first", ["push", "reply"]],
+  ] as const)("a round kept for an ended session says so once, %s", (_, order) => {
+    for (const state of [gonePairing.state, pairing.state, { status: "busy" } as const]) {
+      const m = model()
+      m.applyServerMessage({ type: "pairing", pairing: { ...pairing, state } })
+      for (const from of order) {
+        if (from === "reply") m.applySendResult({ outcome: "accepted", round: kept })
+        else m.applyServerMessage({ type: "round", round: kept })
+      }
+      expect(toastsOf(m)).toEqual([SAVED])
+      expect(m.dock.value).not.toBe("delivered")
+      expect(m.rounds.value.find((held) => held.id === kept.id)).toEqual(kept)
+    }
+  })
+
+  test("a round queued while the page still shows the session as gone is not called delivered", () => {
+    const m = model()
+    m.applyServerMessage({ type: "pairing", pairing: { ...gonePairing, listener: "armed" } })
+    m.applySendResult(SendResult.parse(sendJson))
+    expect(toastsOf(m).map(({ text }) => text)).toEqual([
+      expect.stringMatching(/^Round \d+ queued until your next prompt/),
+    ])
   })
 
   test("an accepted attach adopts the pairing and names the requeued rounds", () => {

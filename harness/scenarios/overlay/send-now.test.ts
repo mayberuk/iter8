@@ -276,6 +276,16 @@ describe("send now: the round footer", () => {
     expect(o.mock.rounds()).toHaveLength(0)
   }, 30_000)
 
+  test("when the session turns out to have ended, the round is kept and no send-now request is made", async () => {
+    const o = await open({ pairing: BUSY, pageState: seed(1) })
+    o.mock.setPairing(GONE)
+    const sheet = await openSheet(o)
+    await sheet.getByRole("button", { name: "Send now", exact: true }).click()
+    await until("the saved toast", () => toast(o, /saved, not delivered yet$/).isVisible())
+    expect(nowRequests(o)).toHaveLength(0)
+    expect(o.mock.rounds().map((round) => round.state.stage)).toEqual(["orphaned"])
+  }, 30_000)
+
   test("a send-now the service refuses as not-waiting says the round was already handed over", async () => {
     const o = await open({ pairing: BUSY, pageState: seed(1) })
     o.mock.failNextSendNow("not-waiting")

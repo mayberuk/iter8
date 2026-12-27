@@ -478,9 +478,6 @@
 .sheet .rh .out.sent {
   color: var(--cobalt-t);
 }
-.sheet .rh .out.failed {
-  color: var(--fix-t);
-}
 .sheet .rh1 .nowbtn {
   margin-left: auto;
 }
@@ -530,10 +527,6 @@
 .sheet .rh .ticks i.delivered {
   background: var(--cobalt);
   box-shadow: inset 0 -1.5px 0 var(--cobalt-d);
-}
-.sheet .rh .ticks i.failed {
-  background: var(--fix);
-  box-shadow: inset 0 -1.5px 0 var(--fix-d);
 }
 .sheet .orphan-rows {
   margin: 0 0 6px;
