@@ -8,6 +8,8 @@ For earlier history, see the git tags.
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-27
+
 ### Fixed
 
 - A page takes notes again when its session is resumed in a new process, as RuCode does with a thread it had put to sleep. Its rounds and conversation come along, and rounds the old process never opened are delivered to the new one, even if the old one had already been told; before, the page said "Session ended" for good. The dialog that opened when the session ended closes again when it comes back.
