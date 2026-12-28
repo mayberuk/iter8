@@ -96,6 +96,8 @@ export type Toast = {
   tone: ToastTone
   action: "undo" | null
   leavesAt: number
+  /** The round whose delivery the text claims; the toast leaves once that round is orphaned. */
+  round: RoundId | null
 }
 
 export type AnchorResolution =
@@ -381,7 +383,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   function pushToast(
     text: string,
-    options: { tone?: ToastTone; action?: "undo"; ttlMs?: number } = {},
+    options: { tone?: ToastTone; action?: "undo"; ttlMs?: number; round?: RoundId } = {},
   ): number {
     const toast: Toast = {
       id: nextToastId++,
@@ -389,6 +391,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
       tone: options.tone ?? "plain",
       action: options.action ?? null,
       leavesAt: now() + (options.ttlMs ?? TOAST_MS),
+      round: options.round ?? null,
     }
     toasts.value = [...toasts.value, toast].slice(-MAX_TOASTS)
     return toast.id
@@ -396,6 +399,15 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   function dismissToast(id: number) {
     toasts.value = toasts.value.filter((toast) => toast.id !== id)
+  }
+
+  function setRounds(next: Round[]) {
+    rounds.value = next
+    toasts.value = toasts.value.filter(({ round }) => round === null || !isOrphaned(round))
+  }
+
+  function isOrphaned(id: RoundId): boolean {
+    return rounds.value.some((round) => round.id === id && round.state.stage === "orphaned")
   }
 
   function nextCoach(from: number) {
@@ -784,11 +796,12 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   function applySendNowResult(result: SendNowResult): void {
     batch(() => {
-      rounds.value = applyReply(rounds.value, result.round)
+      setRounds(applyReply(rounds.value, result.round))
       if (result.outcome === "accepted") {
+        if (isOrphaned(result.round.id)) return
         pushToast(
           `${roundLabel(result.round.id)} sent now · reaches ${name.value} after its current step`,
-          { tone: "ok" },
+          { tone: "ok", round: result.round.id },
         )
         return
       }
@@ -806,7 +819,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
   function takeRound(update: Round, apply = applyRound): Round {
     const held = () => rounds.value.find((round) => round.id === update.id)
     const before = held()
-    rounds.value = apply(rounds.value, update)
+    setRounds(apply(rounds.value, update))
     const after = held() ?? update
     if (before?.state.stage === "queued" && after.state.stage === "announced")
       deliveredUntil.value = now() + DELIVERED_MS
@@ -897,16 +910,25 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
       const current = pairing.value
       if (round.state.stage !== "queued") {
         deliveredUntil.value = now() + DELIVERED_MS
-        pushToast(`${roundLabel(round.id)} delivered to ${name.value}`, { tone: "ok" })
+        pushToast(`${roundLabel(round.id)} delivered to ${name.value}`, {
+          tone: "ok",
+          round: round.id,
+        })
       } else if (current?.state.status === "busy")
         pushToast(`${roundLabel(round.id)} queued · delivers when ${name.value}’s turn ends`, {
           tone: "amber",
+          round: round.id,
         })
       else if (current?.listener === "none" || current?.state.status === "gone")
         pushToast(`${roundLabel(round.id)} queued until your next prompt in ${name.value}`, {
           tone: "amber",
+          round: round.id,
         })
-      else pushToast(`${roundLabel(round.id)} queued · waking ${name.value}`, { tone: "amber" })
+      else
+        pushToast(`${roundLabel(round.id)} queued · waking ${name.value}`, {
+          tone: "amber",
+          round: round.id,
+        })
     })
   }
 
@@ -949,7 +971,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
         ...next.state.drafts.map((note) => note.id).filter((id) => !known.has(id)),
       ]
       drafts.value = next.state.drafts
-      rounds.value = next.state.rounds
+      setRounds(next.state.rounds)
       agentNotes.value = next.state.agentNotes
       pairing.value = next.state.pairing
       liveSessions.value = next.state.liveSessions

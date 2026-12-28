@@ -1014,6 +1014,36 @@ describe("send and attach results", () => {
     expect(m.dock.value).not.toBe("delivered")
   })
 
+  test.each([
+    ["delivered", [announcedState], pairing],
+    ["waking", [], pairing],
+    ["after the turn", [], { ...pairing, state: { status: "busy" } }],
+    ["until your next prompt", [], { ...pairing, listener: "none" }],
+  ] as const)("a toast that says %s leaves when its round is orphaned", (_, pushed, paired) => {
+    for (const from of ["push", "hello"]) {
+      const m = model({ now: T0 })
+      m.applyServerMessage({ type: "pairing", pairing: Pairing.parse(paired) })
+      m.applyServerMessage({ type: "round", round: queuedRound })
+      for (const state of pushed)
+        m.applyServerMessage({ type: "round", round: { ...queuedRound, state } })
+      m.applySendResult(SendResult.parse(sendJson))
+      m.pushToast("Pins hidden")
+      expect(m.toasts.value).toHaveLength(2)
+
+      const orphaned = { ...queuedRound, state: orphanedRound.state }
+      if (from === "push") m.applyServerMessage({ type: "round", round: orphaned })
+      else m.applyHello({ ...hello, state: { ...hello.state, rounds: [orphaned] } })
+      expect(m.toasts.value.map(({ text }) => text)).toEqual(["Pins hidden"])
+    }
+  })
+
+  test("a toast about one round stays when another round is orphaned", () => {
+    const m = model()
+    m.applySendResult(SendResult.parse(sendJson))
+    m.applyServerMessage({ type: "round", round: { ...orphanedRound, id: RoundId.parse("R40") } })
+    expect(m.toasts.value).toHaveLength(1)
+  })
+
   const kept = { ...orphanedRound, id: RoundId.parse("R40") }
 
   test.each([
@@ -1456,6 +1486,18 @@ describe("Send now", () => {
         text: expected[outcome],
       })
     })
+  test.each(["reply first", "orphaned first"])(
+    "Send now never says a round reaches the session once it is orphaned, %s",
+    (order) => {
+      const m = model()
+      const orphaned = { ...queuedRound, state: orphanedRound.state }
+      const reply = () => m.applySendNowResult({ outcome: "accepted", round: queuedRound })
+      const push = () => m.applyServerMessage({ type: "round", round: orphaned })
+      m.applyServerMessage({ type: "round", round: queuedRound })
+      for (const step of order === "reply first" ? [reply, push] : [push, reply]) step()
+      expect(m.toasts.value).toEqual([])
+    },
+  )
   test("late Send now replies cannot regress a claimed round", () => {
     const m = model()
     m.applyServerMessage({ type: "round", round })

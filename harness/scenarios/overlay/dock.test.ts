@@ -438,7 +438,9 @@ describe("sending a round", () => {
     expect(await notice.count()).toBe(0)
     o.mock.push({ type: "round", round: ORPHANED })
     await until("the not-delivered notice", () => notice.isVisible())
-    await notice.getByRole("button", { name: "Attach to larkspur" }).click({ timeout: 5000 })
+    await notice
+      .getByRole("button", { name: `Attach to larkspur · ${OTHER.process.label}` })
+      .click({ timeout: 5000 })
     await until(
       "the attach request",
       () =>
