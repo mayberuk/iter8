@@ -740,7 +740,8 @@ SECONDS=0
 run "$HOOK" end
 ELAPSED="$SECONDS"
 quiet 'detached end'
-assert_eq "$ELAPSED" 0 'end returns within one second against a three-second CLI'
+# SECONDS counts clock ticks, so a hook of a few milliseconds can read 1.
+assert_eq "$([ "$ELAPSED" -lt 3 ] && echo yes)" yes "end returns before a three-second CLI does (took $ELAPSED)"
 assert_eq "$CALLS" '' 'sleeping end has not recorded when hook returns'
 await_end
 assert_eq "$CALLS" $'hook\tend\t--pid\t4242\t--label\tsession env label\t--reason\tclear\tITER8_NO_INSTALL=1' 'detached end still completes with exact argv'
