@@ -585,7 +585,7 @@ describe("reload with unsaved draft writes", () => {
     await o.page.keyboard.press("j")
     await o.page.keyboard.press("j")
     await o.page.keyboard.press("e")
-    await o.page.keyboard.press("2")
+    await o.page.keyboard.press("Alt+2")
     await o.page.keyboard.press("Control+Enter")
   }
 

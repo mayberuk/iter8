@@ -5,6 +5,11 @@ import { buildBrowserBundle } from "../../rig/bundle"
 import { buildFixture, HEAVY_PAGE } from "../../rig/fixtures"
 import { startFrameProbe } from "../../rig/frames"
 import { startLongTaskProbe } from "../../rig/long-task"
+import {
+  buildReleasedOverlay,
+  expectNoMoreLateFrames,
+  type ReleasedOverlay,
+} from "../../rig/released"
 import type { Scratch } from "../../rig/scratch"
 import { calibrateThrottle, throttleCpu } from "../../rig/throttle"
 import { waitFor } from "../../rig/wait"
@@ -22,23 +27,26 @@ let browser: Browser
 let overlayBuild: Scratch
 let probeBuild: Scratch
 let heavy: Scratch
+let released: ReleasedOverlay
 let throttledRate = 1
 
 beforeAll(async () => {
   browser = await launchChromium()
   overlayBuild = await buildOverlay()
+  released = await buildReleasedOverlay()
   probeBuild = await buildBrowserBundle(
     Bun.fileURLToPath(new URL("../../stubs/probe-overlay.ts", import.meta.url)),
   )
   heavy = await buildFixture("vite-react")
   throttledRate = (await calibrateThrottle(browser)).rate
-}, 120_000)
+}, 600_000)
 
 afterAll(async () => {
   await browser?.close()
   await overlayBuild?.dispose()
   await probeBuild?.dispose()
   await heavy?.dispose()
+  await released?.dispose()
 })
 
 type Window = {
@@ -48,6 +56,7 @@ type Window = {
   longestMs: number
   count: number
   elapsedMs: number
+  intervals: number[]
 }
 
 async function measure(page: Page, during: () => Promise<void>): Promise<Window> {
@@ -56,7 +65,15 @@ async function measure(page: Page, during: () => Promise<void>): Promise<Window>
   await during()
   const { longestMs, count } = await tasks.stop()
   const { late, intervals, worstMs, elapsedMs } = await frames.stop()
-  return { late, frames: intervals.length, worstFrameMs: worstMs, longestMs, count, elapsedMs }
+  return {
+    late,
+    frames: intervals.length,
+    worstFrameMs: worstMs,
+    longestMs,
+    count,
+    elapsedMs,
+    intervals,
+  }
 }
 
 async function waitPageMs(page: Page, ms: number): Promise<void> {
@@ -159,69 +176,71 @@ const SPEEDS = [
   { name: "the calibrated 4x CPU throttle", rate: () => throttledRate },
 ]
 
+async function run(overlayDir: string, rate: number) {
+  const o = await openOverlay({
+    overlayDir,
+    folder: heavy.path,
+    path: HEAVY_PAGE,
+    browser,
+  })
+  let sweep: Window
+  let still: Window
+  let pick: Window
+  try {
+    const cell = await showTickerCell(o.page)
+    const grid = await o.page.evaluate((clearance) => {
+      const table = document.querySelector("table")?.getBoundingClientRect()
+      if (!table) throw new Error("no table")
+      return {
+        left: Math.max(table.left, 0) + 8,
+        top: Math.max(table.top, 0) + 8,
+        right: Math.min(table.right, window.innerWidth - clearance) - 8,
+        bottom: Math.min(table.bottom, window.innerHeight - clearance) - 8,
+      }
+    }, DOCK_CLEARANCE_PX)
+    const path = sweepPath(grid)
+    expect(path).toHaveLength(PASSES * STEPS_PER_PASS)
+
+    await o.page.keyboard.press("c")
+    const pickButton = o.overlay.getByRole("button", { name: "Pick element" })
+    await waitFor("pick mode", async () =>
+      (await pickButton.getAttribute("aria-pressed")) === "true" ? true : null,
+    )
+    await o.page.mouse.move(grid.left, grid.top)
+
+    const throttle = rate === 1 ? null : await throttleCpu(o.page, rate)
+    try {
+      sweep = await measure(o.page, async () => {
+        for (const point of path) await o.page.mouse.move(point.x, point.y)
+      })
+      still = await measure(o.page, () => waitPageMs(o.page, sweep.elapsedMs))
+      pick = await measure(o.page, async () => {
+        await o.page.mouse.click(cell.x + cell.width / 2, cell.y + cell.height / 2)
+        await waitFor("the note field to take focus", () => noteFocused(o.page), {
+          timeoutMs: 30_000,
+          everyMs: 100,
+        })
+      })
+    } finally {
+      await throttle?.restore()
+    }
+    expect(o.errors).toEqual([])
+  } finally {
+    await o.close()
+  }
+  return { sweep, still, pick }
+}
+
 for (const speed of SPEEDS) {
   test(`hovering and picking on the heavy page stay within their frame and task budgets at ${speed.name}`, async () => {
     const rate = speed.rate()
-    const o = await openOverlay({
-      overlayDir: overlayBuild.path,
-      folder: heavy.path,
-      path: HEAVY_PAGE,
-      browser,
-    })
-    let sweep: Window
-    let still: Window
-    let pick: Window
-    try {
-      const cell = await showTickerCell(o.page)
-      const grid = await o.page.evaluate((clearance) => {
-        const table = document.querySelector("table")?.getBoundingClientRect()
-        if (!table) throw new Error("no table")
-        return {
-          left: Math.max(table.left, 0) + 8,
-          top: Math.max(table.top, 0) + 8,
-          right: Math.min(table.right, window.innerWidth - clearance) - 8,
-          bottom: Math.min(table.bottom, window.innerHeight - clearance) - 8,
-        }
-      }, DOCK_CLEARANCE_PX)
-      const path = sweepPath(grid)
-      expect(path).toHaveLength(PASSES * STEPS_PER_PASS)
-
-      await o.page.keyboard.press("c")
-      const pickButton = o.overlay.getByRole("button", { name: "Pick element" })
-      await waitFor("pick mode", async () =>
-        (await pickButton.getAttribute("aria-pressed")) === "true" ? true : null,
-      )
-      await o.page.mouse.move(grid.left, grid.top)
-
-      const throttle = rate === 1 ? null : await throttleCpu(o.page, rate)
-      try {
-        sweep = await measure(o.page, async () => {
-          for (const point of path) await o.page.mouse.move(point.x, point.y)
-        })
-        still = await measure(o.page, () => waitPageMs(o.page, sweep.elapsedMs))
-        pick = await measure(o.page, async () => {
-          await o.page.mouse.click(cell.x + cell.width / 2, cell.y + cell.height / 2)
-          await waitFor("the note field to take focus", () => noteFocused(o.page), {
-            timeoutMs: 30_000,
-            everyMs: 100,
-          })
-        })
-      } finally {
-        await throttle?.restore()
-      }
-      expect(o.errors).toEqual([])
-    } finally {
-      await o.close()
-    }
-
+    const { sweep, still, pick } = await run(overlayBuild.path, rate)
     const summary = `${describeWindow("sweep", sweep)}; ${describeWindow("pointer still", still)}; ${describeWindow("pick", pick)}; rate ${rate.toFixed(2)}`
     if (rate === 1) {
-      const sweepLateBound = Math.ceil(0.03 * sweep.frames)
-      expect(
-        sweep.late,
-        `sweep late frames bound ${sweepLateBound}. ${summary}`,
-      ).toBeLessThanOrEqual(sweepLateBound)
-      expect(pick.late, `pick late frames bound 0. ${summary}`).toBe(0)
+      await expectNoMoreLateFrames(released, overlayBuild.path, async (dir) => {
+        const windows = await run(dir, rate)
+        return { sweep: windows.sweep.intervals, pick: windows.pick.intervals }
+      })
       expect(
         sweep.longestMs,
         `sweep longest task bound ${TASK_BUDGET_MS} ms. ${summary}`,
@@ -244,5 +263,5 @@ for (const speed of SPEEDS) {
     expect(sweep.late, `sweep late frames bound ${lateBound}. ${summary}`).toBeLessThanOrEqual(
       lateBound,
     )
-  }, 240_000)
+  }, 900_000)
 }
