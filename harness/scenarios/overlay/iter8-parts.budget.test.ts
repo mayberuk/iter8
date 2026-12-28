@@ -8,6 +8,11 @@ import { buildBrowserBundle } from "../../rig/bundle"
 import { buildFixture, HEAVY_PAGE } from "../../rig/fixtures"
 import { startFrameProbe } from "../../rig/frames"
 import { startLongTaskProbe } from "../../rig/long-task"
+import {
+  buildReleasedOverlay,
+  expectNoMoreLateFrames,
+  type ReleasedOverlay,
+} from "../../rig/released"
 import type { Scratch } from "../../rig/scratch"
 import { calibrateThrottle, throttleCpu } from "../../rig/throttle"
 import { waitFor } from "../../rig/wait"
@@ -39,11 +44,13 @@ let browser: Browser
 let overlayBuild: Scratch
 let probeBuild: Scratch
 let heavy: Scratch
+let released: ReleasedOverlay
 let throttledRate = 1
 
 beforeAll(async () => {
   browser = await launchChromium()
   overlayBuild = await buildOverlay()
+  released = await buildReleasedOverlay()
   probeBuild = await buildBrowserBundle(
     Bun.fileURLToPath(new URL("../../stubs/probe-overlay.ts", import.meta.url)),
   )
@@ -56,6 +63,7 @@ afterAll(async () => {
   await overlayBuild?.dispose()
   await probeBuild?.dispose()
   await heavy?.dispose()
+  await released?.dispose()
 })
 
 type Window = {
@@ -65,6 +73,7 @@ type Window = {
   longestMs: number
   count: number
   elapsedMs: number
+  intervals: number[]
 }
 
 async function measure(page: Page, during: () => Promise<void>): Promise<Window> {
@@ -73,7 +82,15 @@ async function measure(page: Page, during: () => Promise<void>): Promise<Window>
   await during()
   const { longestMs, count } = await tasks.stop()
   const { late, intervals, worstMs, elapsedMs } = await frames.stop()
-  return { late, frames: intervals.length, worstFrameMs: worstMs, longestMs, count, elapsedMs }
+  return {
+    late,
+    frames: intervals.length,
+    worstFrameMs: worstMs,
+    longestMs,
+    count,
+    elapsedMs,
+    intervals,
+  }
 }
 
 async function waitPageMs(page: Page, ms: number): Promise<void> {
@@ -166,88 +183,90 @@ const SPEEDS = [
   { name: "the calibrated 4x CPU throttle", rate: () => throttledRate },
 ]
 
+async function run(overlayDir: string, rate: number) {
+  const o = await openOverlay({
+    overlayDir,
+    folder: heavy.path,
+    path: HEAVY_PAGE,
+    mock: {
+      prefs: PREFS,
+      pairing: Pairing.parse(pairingJson),
+      pageState: { drafts: DRAFTS, rounds: [], agentNotes: [] },
+    },
+    browser,
+  })
+  let sweep: Window
+  let still: Window
+  let pick: Window
+  try {
+    await showTickerCell(o.page)
+    await o.overlay.getByRole("button", { name: "Open round sheet" }).click()
+    const sheet = o.overlay.locator("[data-iter8-part='sheet']")
+    await waitFor("the round sheet", async () => ((await sheet.isVisible()) ? true : null))
+    const box = await sheet.boundingBox()
+    if (!box) throw new Error("the sheet has no box")
+    const grid = {
+      left: box.x + 8,
+      top: box.y + 8,
+      right: box.x + box.width - 8,
+      bottom: box.y + box.height - 8,
+    }
+    const path = sweepPath(grid)
+    expect(path).toHaveLength(PASSES * STEPS_PER_PASS)
+
+    await o.page.keyboard.press("c")
+    const pickButton = o.overlay.getByRole("button", { name: "Pick element" })
+    await waitFor("pick mode", async () =>
+      (await pickButton.getAttribute("aria-pressed")) === "true" ? true : null,
+    )
+    await o.page.keyboard.down("Alt")
+    await o.page.mouse.move(grid.left, grid.top)
+
+    const header = await o.overlay.locator("[data-iter8-part='sheet.header']").boundingBox()
+    if (!header) throw new Error("the sheet header has no box")
+    const uploads = () =>
+      o.mock
+        .requests()
+        .filter((r) => r.method === "POST" && r.path === OVERLAY_ROUTES.uploadScreenshot.path)
+        .length
+
+    const throttle = rate === 1 ? null : await throttleCpu(o.page, rate)
+    try {
+      sweep = await measure(o.page, async () => {
+        for (const point of path) await o.page.mouse.move(point.x, point.y)
+      })
+      still = await measure(o.page, () => waitPageMs(o.page, sweep.elapsedMs))
+      pick = await measure(o.page, async () => {
+        await o.page.mouse.click(header.x + header.width / 2, header.y + header.height / 2)
+        await waitFor(
+          "the part's screenshot to upload",
+          async () => (uploads() > 0 ? true : null),
+          {
+            timeoutMs: 60_000,
+            everyMs: 100,
+          },
+        )
+      })
+    } finally {
+      await throttle?.restore()
+    }
+    expect(o.errors).toEqual([])
+  } finally {
+    await o.close()
+  }
+  return { sweep, still, pick }
+}
+
 for (const speed of SPEEDS) {
   test(`hovering and picking overlay parts with the modifier held stay within their frame and task budgets at ${speed.name}`, async () => {
     const rate = speed.rate()
-    const o = await openOverlay({
-      overlayDir: overlayBuild.path,
-      folder: heavy.path,
-      path: HEAVY_PAGE,
-      mock: {
-        prefs: PREFS,
-        pairing: Pairing.parse(pairingJson),
-        pageState: { drafts: DRAFTS, rounds: [], agentNotes: [] },
-      },
-      browser,
-    })
-    let sweep: Window
-    let still: Window
-    let pick: Window
-    try {
-      await showTickerCell(o.page)
-      await o.overlay.getByRole("button", { name: "Open round sheet" }).click()
-      const sheet = o.overlay.locator("[data-iter8-part='sheet']")
-      await waitFor("the round sheet", async () => ((await sheet.isVisible()) ? true : null))
-      const box = await sheet.boundingBox()
-      if (!box) throw new Error("the sheet has no box")
-      const grid = {
-        left: box.x + 8,
-        top: box.y + 8,
-        right: box.x + box.width - 8,
-        bottom: box.y + box.height - 8,
-      }
-      const path = sweepPath(grid)
-      expect(path).toHaveLength(PASSES * STEPS_PER_PASS)
-
-      await o.page.keyboard.press("c")
-      const pickButton = o.overlay.getByRole("button", { name: "Pick element" })
-      await waitFor("pick mode", async () =>
-        (await pickButton.getAttribute("aria-pressed")) === "true" ? true : null,
-      )
-      await o.page.keyboard.down("Alt")
-      await o.page.mouse.move(grid.left, grid.top)
-
-      const header = await o.overlay.locator("[data-iter8-part='sheet.header']").boundingBox()
-      if (!header) throw new Error("the sheet header has no box")
-      const uploads = () =>
-        o.mock
-          .requests()
-          .filter((r) => r.method === "POST" && r.path === OVERLAY_ROUTES.uploadScreenshot.path)
-          .length
-
-      const throttle = rate === 1 ? null : await throttleCpu(o.page, rate)
-      try {
-        sweep = await measure(o.page, async () => {
-          for (const point of path) await o.page.mouse.move(point.x, point.y)
-        })
-        still = await measure(o.page, () => waitPageMs(o.page, sweep.elapsedMs))
-        pick = await measure(o.page, async () => {
-          await o.page.mouse.click(header.x + header.width / 2, header.y + header.height / 2)
-          await waitFor(
-            "the part's screenshot to upload",
-            async () => (uploads() > 0 ? true : null),
-            {
-              timeoutMs: 60_000,
-              everyMs: 100,
-            },
-          )
-        })
-      } finally {
-        await throttle?.restore()
-      }
-      expect(o.errors).toEqual([])
-    } finally {
-      await o.close()
-    }
-
+    const { sweep, still, pick } = await run(overlayBuild.path, rate)
     const summary = `${describeWindow("sweep", sweep)}; ${describeWindow("pointer still", still)}; ${describeWindow("pick", pick)}; rate ${rate.toFixed(2)}`
     if (rate === 1) {
-      const sweepLateBound = Math.ceil(0.03 * sweep.frames)
-      expect(
-        sweep.late,
-        `sweep late frames bound ${sweepLateBound}. ${summary}`,
-      ).toBeLessThanOrEqual(sweepLateBound)
-      expect(pick.late, `pick late frames bound 0. ${summary}`).toBe(0)
+      await expectNoMoreLateFrames(released, overlayBuild.path, async (dir) => {
+        const windows = await run(dir, rate)
+        return { sweep: windows.sweep.intervals, pick: windows.pick.intervals }
+      })
       expect(
         sweep.longestMs,
         `sweep longest task bound ${TASK_BUDGET_MS} ms. ${summary}`,
@@ -270,5 +289,5 @@ for (const speed of SPEEDS) {
     expect(sweep.late, `sweep late frames bound ${lateBound}. ${summary}`).toBeLessThanOrEqual(
       lateBound,
     )
-  }, 240_000)
+  }, 900_000)
 }

@@ -8,12 +8,20 @@ type FrameResult = {
   elapsedMs: number
 }
 
+// Intervals are quantised to vsync, so one above 1.5× the period spans a missed frame.
+export const lateFrames = (intervals: number[], vsyncMs: number) =>
+  intervals.filter((interval) => interval > 1.5 * vsyncMs).length
+
 export function summarizeFrames(intervals: number[], elapsedMs: number): FrameResult {
   const sorted = intervals.toSorted((a, b) => a - b)
   const vsyncMs = sorted[Math.floor((sorted.length - 1) * 0.1)] ?? 0
-  // Intervals are quantised to vsync, so one above 1.5× the period spans a missed frame.
-  const late = intervals.filter((interval) => interval > 1.5 * vsyncMs).length
-  return { intervals, vsyncMs, late, worstMs: sorted.at(-1) ?? 0, elapsedMs }
+  return {
+    intervals,
+    vsyncMs,
+    late: lateFrames(intervals, vsyncMs),
+    worstMs: sorted.at(-1) ?? 0,
+    elapsedMs,
+  }
 }
 
 export async function startFrameProbe(page: Page): Promise<{ stop: () => Promise<FrameResult> }> {
