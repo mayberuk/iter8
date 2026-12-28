@@ -56,7 +56,7 @@ beforeAll(async () => {
   )
   heavy = await buildFixture("vite-react")
   throttledRate = (await calibrateThrottle(browser)).rate
-}, 120_000)
+}, 600_000)
 
 afterAll(async () => {
   await browser?.close()

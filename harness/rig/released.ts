@@ -6,7 +6,7 @@ import { SCRATCH_ROOT, type Scratch, scratchDir } from "./scratch"
 const REPO = Bun.fileURLToPath(new URL("../../", import.meta.url))
 // Three builds have six orders; six rounds run each once.
 const ROUNDS = 6
-// The pass rule used for the 0.5.3 release, and the most the two old-build series may differ.
+// Also the most the two old-build series may differ.
 const LATE_MARGIN = 2
 
 async function run(cmd: string[], cwd: string): Promise<string> {
@@ -100,8 +100,10 @@ export async function expectNoMoreLateFrames(
   }
 
   const all = builds.flatMap((build) => build.runs.flatMap((r) => Object.values(r)))
-  // One frame period for every run: a build that slows each frame would otherwise raise its own.
-  const vsyncMs = Math.min(...all.map((intervals) => summarizeFrames(intervals, 0).vsyncMs))
+  if (all.some((intervals) => intervals.length === 0)) throw new Error("a window has no frames")
+  // One frame period from all runs together: a build that slows each frame would raise its own, and
+  // a short window's can be one stray interval.
+  const vsyncMs = summarizeFrames(all.flat(), 0).vsyncMs
   const lines = [
     `frame period ${vsyncMs.toFixed(1)} ms, 1-minute load ${Math.min(...loads).toFixed(0)}-${Math.max(...loads).toFixed(0)}`,
   ]
@@ -109,7 +111,11 @@ export async function expectNoMoreLateFrames(
   const noisy: string[] = []
   for (const window of Object.keys(builds[0]?.runs[0] ?? {})) {
     const [old, control, current] = builds.map((build) => {
-      const late = build.runs.map((r) => lateFrames(r[window] ?? [], vsyncMs))
+      const late = build.runs.map((r) => {
+        const intervals = r[window]
+        if (!intervals) throw new Error(`${build.name} has no window ${window}`)
+        return lateFrames(intervals, vsyncMs)
+      })
       lines.push(`${window} ${build.name}: median ${median(late)} late (${late.join(", ")})`)
       return median(late)
     }) as [number, number, number]
