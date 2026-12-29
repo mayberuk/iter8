@@ -419,6 +419,17 @@ describe("overlay routes", () => {
     }
   })
 
+  test("a send to a gone session is kept as an orphaned round", async () => {
+    await start({ pageState: seededState })
+    const [seededDraft] = seeded.drafts
+    if (!seededDraft) throw new Error("the PageState fixture has no draft")
+    mock.setPairing(gonePairing)
+    expect(await send([seededDraft.id], { generation: gonePairing.generation })).toMatchObject({
+      outcome: "accepted",
+      round: { owner: gonePairing.owner, state: { stage: "orphaned" }, notes: [seededDraft] },
+    })
+  })
+
   test("setPairing changes what hello reports and how send is judged", async () => {
     await start({ pageState: seededState })
     const [seededDraft] = seeded.drafts
@@ -441,11 +452,6 @@ describe("overlay routes", () => {
       page: { pairing: { owner: gonePairing.owner, generation: gonePairing.generation } },
     })
     expect(gone.outcome === "accepted" && gone.state.pairing).toEqual(gonePairing)
-    expect(await send([seededDraft.id], { generation: gonePairing.generation })).toEqual({
-      outcome: "refused",
-      reason: "session-gone",
-      pairing: gonePairing,
-    })
 
     const next = Pairing.parse({ ...pairing, owner: "own_replacement", generation: 3 })
     mock.setPairing(next)

@@ -506,20 +506,35 @@ describe("send", () => {
     expect(roundCount(db)).toBe(0)
   })
 
-  test("a gone owner refuses with session-gone and keeps the drafts", () => {
-    const { db, inbox, ownerStates, pairings } = setup()
+  test("a gone owner's round is kept as orphaned, waiting for nobody and never pending", () => {
+    const { inbox, ownerStates, clock } = setup()
     ownerStates.set(ownerA, { status: "gone", reason: "crashed" })
     const draft = inbox.createDraft(larkspur, draftBody("gone"))
+    const request = sendRequest([draft.id])
+    clock.set(at(4))
 
-    const result = inbox.send(larkspur, sendRequest([draft.id]))
+    const round = accepted(inbox.send(larkspur, request))
 
-    expect(result).toEqual({
-      outcome: "refused",
-      reason: "session-gone",
-      pairing: pairings.get(larkspur) ?? null,
+    expect(round).toMatchObject({ owner: ownerA, notes: [{ id: draft.id, body: "gone" }] })
+    expect(round.state).toEqual({
+      stage: "orphaned",
+      queuedAt: iso(4),
+      idempotencyKey: request.idempotencyKey,
+      orphanedAt: iso(4),
     })
-    expect(inbox.drafts(larkspur)).toEqual([draft])
-    expect(roundCount(db)).toBe(0)
+    expect(inbox.round(round.id)).toEqual(round)
+    expect(inbox.drafts(larkspur)).toEqual([])
+    expect(inbox.pending(ownerA, "label")).toEqual([])
+    expect(inbox.unclaimedCount()).toBe(0)
+  })
+
+  test("sending again with the same key returns the orphaned round, not a second one", () => {
+    const { db, inbox, ownerStates } = setup()
+    ownerStates.set(ownerA, { status: "gone", reason: "crashed" })
+    const request = sendRequest([inbox.createDraft(larkspur, draftBody("once")).id])
+    const round = accepted(inbox.send(larkspur, request))
+    expect(accepted(inbox.send(larkspur, request))).toEqual(round)
+    expect(roundCount(db)).toBe(1)
   })
 
   test("a stale generation is reported before a gone owner", () => {

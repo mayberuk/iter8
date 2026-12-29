@@ -46,14 +46,7 @@ import { newIdempotencyKey } from "./idempotency-key"
 export const Mode = z.enum(["idle", "pick", "region", "shot", "markup", "compose"])
 export type Mode = z.infer<typeof Mode>
 
-export const DisplayNoteState = z.enum([
-  "queued",
-  "delivered",
-  "working",
-  "done",
-  "answered",
-  "failed",
-])
+export const DisplayNoteState = z.enum(["queued", "delivered", "working", "done", "answered"])
 export type DisplayNoteState = z.infer<typeof DisplayNoteState>
 
 export const DockState = z.enum([
@@ -103,6 +96,8 @@ export type Toast = {
   tone: ToastTone
   action: "undo" | null
   leavesAt: number
+  /** The round whose delivery the text claims; the toast leaves once that round is orphaned. */
+  round: RoundId | null
 }
 
 export type AnchorResolution =
@@ -113,6 +108,7 @@ type AcceptedHello = Extract<HelloResult, { outcome: "accepted" }>
 type UpstreamFailure = Extract<ServerMessage, { type: "upstream-failure" }>
 type Notice = { type: "reload-pending" } | UpstreamFailure
 
+export const SAVED_HINT = "This session gets it if it runs again, or attach the page to another."
 const KEEP_BODY = "Leave as is."
 /** How long the dock shows a Send as delivered before it returns to the session's own state. */
 const DELIVERED_MS = 2500
@@ -125,7 +121,7 @@ const STAGE_DISPLAY = {
   queued: "queued",
   announced: "delivered",
   claimed: "working",
-  orphaned: "failed",
+  orphaned: "queued",
 } as const satisfies Record<RoundStage, DisplayNoteState>
 
 export function displayNoteState(round: Round, note: Note): DisplayNoteState {
@@ -169,13 +165,12 @@ export function backgroundWords({ agents, tasks }: BackgroundWork): string {
   return `${count(agents, "agent")} and ${count(tasks, "task")} running`
 }
 
-/** Pairing is checked before the draft count, so a gone or absent session always says why. */
+/** Pairing is checked before the draft count, so an absent session always says why. */
 export function sendBlockedReason(
   pairing: Pairing | null,
   draftCount: number,
-): "no-pairing" | "gone" | "empty" | null {
+): "no-pairing" | "empty" | null {
   if (!pairing) return "no-pairing"
-  if (pairing.state.status === "gone") return "gone"
   if (draftCount === 0) return "empty"
   return null
 }
@@ -190,7 +185,7 @@ export function canSendNow(round: Round, pairing: Pairing | null): boolean {
 
 export function roundOutcome(round: Round): {
   label: string
-  tone: "open" | "sent" | "done" | "failed"
+  tone: "open" | "sent" | "done"
 } {
   const states = round.notes.map((note) => displayNoteState(round, note))
   const total = states.length
@@ -198,7 +193,7 @@ export function roundOutcome(round: Round): {
   const resolved = count("done") + count("answered")
   if (resolved === total)
     return { label: total === 1 ? "Resolved" : `All ${total} resolved`, tone: "done" }
-  if (round.state.stage === "orphaned") return { label: "Not delivered", tone: "failed" }
+  if (round.state.stage === "orphaned") return { label: "Not delivered yet", tone: "open" }
   if (count("queued") === total) return { label: "Queued", tone: "open" }
   if (count("delivered") === total) return { label: "Delivered", tone: "sent" }
   return {
@@ -249,6 +244,36 @@ export function applyRound(rounds: readonly Round[], update: Round): Round[] {
   if (!held) return [...rounds, update]
   if (!canMove(held, update)) return [...rounds]
   return rounds.map((round, i) => (i === index ? update : round))
+}
+
+/**
+ * Applies a round from a reply. Pushes arrive in order, but a reply can come after the pushed
+ * requeue of the round it reports as orphaned.
+ */
+export function applyReply(rounds: readonly Round[], reply: Round): Round[] {
+  const held = rounds.find((round) => round.id === reply.id)
+  const requeuedAt = held && "requeuedAt" in held.state ? held.state.requeuedAt : undefined
+  if (
+    reply.state.stage === "orphaned" &&
+    requeuedAt !== undefined &&
+    Date.parse(reply.state.orphanedAt) <= Date.parse(requeuedAt)
+  )
+    return [...rounds]
+  return applyRound(rounds, reply)
+}
+
+/**
+ * The sessions an undelivered round can be sent to. The page's own is one while it runs: a session
+ * wrongly judged gone keeps its owner when it returns, and its rounds wait for an attach.
+ */
+export function attachableSessions(
+  sessions: readonly LiveSession[],
+  pairing: Pairing | null,
+): LiveSession[] {
+  const others = sessions.filter(
+    (session) => session.state.status !== "gone" && session.owner !== pairing?.owner,
+  )
+  return pairing && pairing.state.status !== "gone" ? [pairing, ...others] : others
 }
 
 export function sessionName(pairing: Pick<Pairing, "cwd"> | null, pageId: PageId): string {
@@ -358,7 +383,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   function pushToast(
     text: string,
-    options: { tone?: ToastTone; action?: "undo"; ttlMs?: number } = {},
+    options: { tone?: ToastTone; action?: "undo"; ttlMs?: number; round?: RoundId } = {},
   ): number {
     const toast: Toast = {
       id: nextToastId++,
@@ -366,6 +391,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
       tone: options.tone ?? "plain",
       action: options.action ?? null,
       leavesAt: now() + (options.ttlMs ?? TOAST_MS),
+      round: options.round ?? null,
     }
     toasts.value = [...toasts.value, toast].slice(-MAX_TOASTS)
     return toast.id
@@ -373,6 +399,15 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   function dismissToast(id: number) {
     toasts.value = toasts.value.filter((toast) => toast.id !== id)
+  }
+
+  function setRounds(next: Round[]) {
+    rounds.value = next
+    toasts.value = toasts.value.filter(({ round }) => round === null || !isOrphaned(round))
+  }
+
+  function isOrphaned(id: RoundId): boolean {
+    return rounds.value.some((round) => round.id === id && round.state.stage === "orphaned")
   }
 
   function nextCoach(from: number) {
@@ -761,11 +796,12 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
 
   function applySendNowResult(result: SendNowResult): void {
     batch(() => {
-      rounds.value = applyRound(rounds.value, result.round)
+      setRounds(applyReply(rounds.value, result.round))
       if (result.outcome === "accepted") {
+        if (isOrphaned(result.round.id)) return
         pushToast(
           `${roundLabel(result.round.id)} sent now · reaches ${name.value} after its current step`,
-          { tone: "ok" },
+          { tone: "ok", round: result.round.id },
         )
         return
       }
@@ -778,6 +814,16 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
         { tone: "failed" },
       )
     })
+  }
+
+  function takeRound(update: Round, apply = applyRound): Round {
+    const held = () => rounds.value.find((round) => round.id === update.id)
+    const before = held()
+    setRounds(apply(rounds.value, update))
+    const after = held() ?? update
+    if (before?.state.stage === "queued" && after.state.stage === "announced")
+      deliveredUntil.value = now() + DELIVERED_MS
+    return after
   }
 
   function applyServerMessage(message: ServerMessage) {
@@ -794,14 +840,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
           pairing.value = message.pairing
           return
         case "round": {
-          const before = rounds.value.find((round) => round.id === message.round.id)
-          rounds.value = applyRound(rounds.value, message.round)
-          const after = rounds.value.find((round) => round.id === message.round.id)
-          if (before?.state.stage !== "orphaned" && after?.state.stage === "orphaned")
-            pushToast(
-              `${roundLabel(after.id)} not delivered — ${name.value} ended before picking this up`,
-              { tone: "failed" },
-            )
+          const after = takeRound(message.round)
           if (after === message.round) dropDrafts(after.notes.map((note) => note.id))
           return
         }
@@ -861,26 +900,35 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
         )
         return
       }
-      const { round } = result
-      rounds.value = applyRound(rounds.value, round)
+      const round = takeRound(result.round, applyReply)
       const sent = round.notes.map((note) => note.id)
       dropDrafts(sent)
       lastSentNoteIds.value = sent
       focus.value = -1
       sheet.value = { ...sheet.value, tab: "history" }
+      if (round.state.stage === "orphaned") return
       const current = pairing.value
-      if (current?.state.status === "busy")
+      if (round.state.stage !== "queued") {
+        deliveredUntil.value = now() + DELIVERED_MS
+        pushToast(`${roundLabel(round.id)} delivered to ${name.value}`, {
+          tone: "ok",
+          round: round.id,
+        })
+      } else if (current?.state.status === "busy")
         pushToast(`${roundLabel(round.id)} queued · delivers when ${name.value}’s turn ends`, {
           tone: "amber",
+          round: round.id,
         })
-      else if (current?.listener === "none")
+      else if (current?.listener === "none" || current?.state.status === "gone")
         pushToast(`${roundLabel(round.id)} queued until your next prompt in ${name.value}`, {
           tone: "amber",
+          round: round.id,
         })
-      else {
-        deliveredUntil.value = now() + DELIVERED_MS
-        pushToast(`${roundLabel(round.id)} delivered to ${name.value}`, { tone: "ok" })
-      }
+      else
+        pushToast(`${roundLabel(round.id)} queued · waking ${name.value}`, {
+          tone: "amber",
+          round: round.id,
+        })
     })
   }
 
@@ -923,7 +971,7 @@ export function createOverlayModel(init: { hello: AcceptedHello; now: () => numb
         ...next.state.drafts.map((note) => note.id).filter((id) => !known.has(id)),
       ]
       drafts.value = next.state.drafts
-      rounds.value = next.state.rounds
+      setRounds(next.state.rounds)
       agentNotes.value = next.state.agentNotes
       pairing.value = next.state.pairing
       liveSessions.value = next.state.liveSessions

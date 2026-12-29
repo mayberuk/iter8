@@ -288,9 +288,7 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
       if (request.generation !== pairing.generation) {
         return { outcome: "refused", reason: "stale-generation", pairing }
       }
-      if (deps.ownerState(pairing.owner).status === "gone") {
-        return { outcome: "refused", reason: "session-gone", pairing }
-      }
+      const gone = deps.ownerState(pairing.owner).status === "gone"
 
       const noteIds = [...new Set(request.noteIds)]
       for (const noteId of noteIds) {
@@ -302,9 +300,10 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
       const roundId = `R${nextSequence(db, "round_seq")}`
       const queuedAt = at()
       const state = RoundState.parse({
-        stage: "queued",
+        stage: gone ? "orphaned" : "queued",
         queuedAt,
         idempotencyKey: request.idempotencyKey,
+        ...(gone && { orphanedAt: queuedAt }),
       })
       db.query(
         "INSERT INTO rounds (id, page_id, owner_id, state_json, created_at) VALUES (?, ?, ?, ?, ?)",

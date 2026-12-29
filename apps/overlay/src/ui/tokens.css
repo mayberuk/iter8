@@ -1015,9 +1015,6 @@ kbd {
 .st-chip.answered {
   color: var(--keep-t);
 }
-.st-chip.failed {
-  color: var(--fix-t);
-}
 .sg-failed {
   color: var(--fix);
 }

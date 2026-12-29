@@ -310,7 +310,7 @@ test("clear keeps the page paired at the same generation and announces the uncla
   })
 }, 60_000)
 
-test("a crashed session is pushed to the open page, refuses Send, and the page reattaches to the other session", async () => {
+test("a crashed session is pushed to the open page, keeps a round sent after it undelivered, and the page reattaches to the other session", async () => {
   await withPairs(2, async ([a, b]) => {
     if (a === undefined || b === undefined) throw new Error("two pairs expected")
     const ownerA = (await a.hello()).state.pairing?.owner
@@ -338,12 +338,12 @@ test("a crashed session is pushed to the open page, refuses Send, and the page r
     })
 
     const pending = await a.draft(secret("after-crash"))
-    const refused = await a.send([pending.id], sentA.generation)
-    expect(refused).toMatchObject({
-      outcome: "refused",
-      reason: "session-gone",
-      pairing: { owner: ownerA, state: { status: "gone" } },
+    const kept = await a.send([pending.id], sentA.generation)
+    expect(kept).toMatchObject({
+      outcome: "accepted",
+      round: { owner: ownerA, state: { stage: "orphaned" }, notes: [{ id: pending.id }] },
     })
+    if (kept.outcome !== "accepted") throw new Error("the round was not kept")
 
     const listed = await a.call(
       OVERLAY_ROUTES.listSessions.method,
@@ -364,12 +364,13 @@ test("a crashed session is pushed to the open page, refuses Send, and the page r
     if (result.outcome !== "accepted") throw new Error(`attach was refused: ${result.reason}`)
     expect(result.pairing.owner).toBe(ownerB)
     expect(result.pairing.generation).toBeGreaterThan(sentA.generation)
-    expect(result.requeued).toEqual([sentA.round.id])
+    expect(result.requeued).toEqual([sentA.round.id, kept.round.id])
 
-    const stale = await a.send([pending.id], sentA.generation)
+    const next = await a.draft(secret("after-attach"))
+    const stale = await a.send([next.id], sentA.generation)
     expect(stale).toMatchObject({ outcome: "refused", reason: "stale-generation" })
 
-    const accepted = await a.send([pending.id], result.pairing.generation)
+    const accepted = await a.send([next.id], result.pairing.generation)
     expect(accepted.outcome).toBe("accepted")
   })
 }, 120_000)

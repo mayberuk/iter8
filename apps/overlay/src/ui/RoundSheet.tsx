@@ -10,6 +10,7 @@ import type { JSX } from "preact"
 import { useEffect, useRef, useState } from "preact/hooks"
 import { captureCrop } from "../enrich/crop"
 import {
+  attachableSessions,
   backgroundWords,
   canSendNow,
   type DisplayNoteState,
@@ -17,6 +18,7 @@ import {
   isBeingWorked,
   nextRoundNumber,
   roundOutcome,
+  SAVED_HINT,
   type SheetTab,
   sessionName,
 } from "../model"
@@ -160,10 +162,7 @@ function useFreshSessions(active: boolean) {
 
 function useAttachable(): LiveSession[] {
   const { model } = useOverlay()
-  const owner = model.pairing.value?.owner
-  return model.liveSessions.value.filter(
-    (session) => session.state.status !== "gone" && session.owner !== owner,
-  )
+  return attachableSessions(model.liveSessions.value, model.pairing.value)
 }
 
 function StateChip({ state }: { state: DisplayNoteState }) {
@@ -352,11 +351,11 @@ function Footer({ sending }: { sending: Sending }) {
     const count = notes.filter((note) => note.intent === intent).length
     return count ? [{ intent, count }] : []
   })
-  const unattached = blocked === "gone" || blocked === "no-pairing"
-  useFreshSessions(unattached)
   const pairing = model.pairing.value
+  const gone = pairing?.state.status === "gone"
+  useFreshSessions(gone || blocked === "no-pairing")
   const wake =
-    blocked !== null || !pairing || pairing.state.status === "busy"
+    blocked !== null || !pairing || gone || pairing.state.status === "busy"
       ? null
       : pairing.listener === "none"
         ? `Queued until your next prompt in ${model.name.value}`
@@ -364,8 +363,8 @@ function Footer({ sending }: { sending: Sending }) {
 
   return (
     <div class="sh-f">
-      {blocked === "gone" ? (
-        <AttachBox heading="Session ended" hint="Attach this page to a live session to send." />
+      {gone ? (
+        <AttachBox heading="Session ended" hint={`Send saves this round. ${SAVED_HINT}`} />
       ) : null}
       {blocked === "no-pairing" ? (
         <AttachBox heading="Not attached" hint="Attach this page to a live session to send." />
@@ -503,9 +502,7 @@ function HistoryNote(props: { round: Round; note: Note; index: number; agentName
   const roundState = round.state
   const sent = roundState.stage === "draft" ? undefined : clock(roundState.queuedAt)
   const announced =
-    roundState.stage === "announced" ||
-    roundState.stage === "claimed" ||
-    roundState.stage === "orphaned"
+    roundState.stage === "announced" || roundState.stage === "claimed"
       ? roundState.announcedAt
       : undefined
   const delivered = announced === undefined ? undefined : clock(announced)
@@ -638,9 +635,7 @@ function HistoryRound({ round, nudge }: { round: Round; nudge: Sending["nudge"] 
   const nudged = sentNowAt(round) !== undefined
   const outcomeLabel = nudged
     ? `Sent now · reaches ${ownerName} after its current step`
-    : round.state.stage === "orphaned"
-      ? `${outcome.label} — ${ownerName} ended before picking this up`
-      : outcome.label
+    : outcome.label
 
   return (
     <section class="round" id={`round-${round.id}`} aria-label={`Round ${round.id.slice(1)}`}>
@@ -679,10 +674,7 @@ function HistoryRound({ round, nudge }: { round: Round; nudge: Sending["nudge"] 
         </div>
       </header>
       {round.state.stage === "orphaned" ? (
-        <AttachBox
-          heading="This round didn't reach a session"
-          hint="Attach this page to a live session to deliver it."
-        />
+        <AttachBox heading="Saved, not delivered yet" hint={SAVED_HINT} />
       ) : null}
       <Strip round={round} />
       {round.notes.map((note, index) => (

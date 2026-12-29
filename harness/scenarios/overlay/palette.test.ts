@@ -246,7 +246,7 @@ describe("command palette", () => {
     expect(o.mock.requests().filter((request) => request.method === "DELETE")).toHaveLength(1)
   }, 30_000)
 
-  test("with the session gone there is no Send row, and an Attach row attaches this page", async () => {
+  test("with the session gone the Send row says the round is only saved, and an Attach row attaches this page", async () => {
     const o = await open({
       pairing: GONE,
       liveSessions: [DEAD, OTHER],
@@ -256,11 +256,9 @@ describe("command palette", () => {
     await openPalette(o)
     const attach = palette(o.overlay).getByRole("button", { name: "Attach to larkspur" })
     await until("the attach row", () => attach.isVisible())
-    expect(
-      await palette(o.overlay)
-        .getByRole("button", { name: /^(Send|Queue) round/ })
-        .count(),
-    ).toBe(0)
+    const send = palette(o.overlay).getByRole("button", { name: /^(Send|Queue) round/ })
+    expect(await send.count()).toBe(1)
+    expect(await send.innerText()).toContain("Session ended — saves the round, not delivered yet")
 
     await commandInput(o.overlay).fill("attach")
     await commandInput(o.overlay).press("Enter")

@@ -34,6 +34,8 @@ const ORPHANED = Round.parse({
   pageId: "mockpage",
   notes: orphanedJson.notes.map((note) => ({ ...note, pageId: "mockpage" })),
 })
+const NOT_DELIVERED = (round: number) =>
+  `Round ${round} saved, not delivered yet. This session gets it if it runs again, or attach the page to another.`
 const QUEUED = Round.parse({
   ...queuedJson,
   pageId: "mockpage",
@@ -185,17 +187,17 @@ describe("dock session states", () => {
     expect(await tip.innerText()).toBe("Delivers when larkspur’s turn ends")
   }, 30_000)
 
-  test("a session that ends while the page is open disables Send before any Send is tried", async () => {
+  test("a session that ends while the page is open says so before any Send is tried, and keeps Send", async () => {
     const o = await open({ pairing: LIVE, liveSessions: [OTHER], pageState: SEEDED })
     expect(await sendButton(o.overlay).isEnabled()).toBe(true)
     await socketOpen(o)
     o.mock.setPairing(GONE)
     o.mock.push({ type: "pairing", pairing: GONE })
-    await until("Send to be disabled", () => sendButton(o.overlay).isDisabled())
+    const ended = o.overlay.getByRole("dialog", { name: "Session ended" })
+    await until("the session-ended dialog", () => ended.isVisible())
+    expect(await ended.innerText()).toContain("Notes you send are saved, and delivered if it runs")
     expect(await dock(o.overlay).locator(".stword").innerText()).toBe("crashed")
-    await until("the session-ended dialog", () =>
-      o.overlay.getByRole("dialog", { name: "Session ended" }).isVisible(),
-    )
+    expect(await sendButton(o.overlay).isEnabled()).toBe(true)
     expect(await draftCount(o.overlay)).toBe("1")
     expect(o.mock.requests().some((request) => request.path === OVERLAY_ROUTES.send.path)).toBe(
       false,
@@ -219,7 +221,6 @@ describe("dock session states", () => {
     await until("the session-ended dialog", () => ended.isVisible())
     o.mock.setPairing(LIVE)
     o.mock.push({ type: "pairing", pairing: LIVE })
-    await until("Send to come back", () => sendButton(o.overlay).isEnabled())
     await until("no dialog", async () => (await o.overlay.getByRole("dialog").count()) === 0)
   }, 30_000)
 
@@ -239,9 +240,6 @@ describe("dock session states", () => {
       pageState: SEEDED,
     })
     expect(await dock(overlay).locator(".stword").innerText()).toBe("crashed")
-    expect(await sendButton(overlay).isDisabled()).toBe(true)
-    expect(mock.requests().some((request) => request.path === OVERLAY_ROUTES.send.path)).toBe(false)
-
     const menu = overlay.getByRole("dialog", { name: "Session ended" })
     await until("the session menu to open by itself", () => menu.isVisible())
     const rows = menu.getByRole("button", { name: /^Attach to / })
@@ -249,7 +247,7 @@ describe("dock session states", () => {
     expect(await rows.getAttribute("aria-label")).toBe("Attach to larkspur")
 
     await rows.click({ timeout: 5000 })
-    await until("Send to come back", () => sendButton(overlay).isEnabled())
+    await until("the menu to close", () => menu.isHidden())
     const attaches = mock
       .requests()
       .filter((request) => request.method === "POST" && request.path === OVERLAY_ROUTES.attach.path)
@@ -282,7 +280,6 @@ describe("dock session states", () => {
     await row.click({ timeout: 5000 })
     await until("the row to go", async () => (await row.count()) === 0)
     expect(await menu.innerText()).toContain("No other session is running on mock-machine")
-    expect(await sendButton(overlay).isDisabled()).toBe(true)
   }, 30_000)
 
   test("opening the session menu lists the sessions running now", async () => {
@@ -321,7 +318,6 @@ describe("sending a round", () => {
       async () => (await dock(overlay).locator(".stword").count()) === 1,
     )
     expect(await dock(overlay).locator(".stword").innerText()).toBe("crashed")
-    expect(await sendButton(overlay).isDisabled()).toBe(true)
     const why = overlay.getByRole("status").filter({ hasText: /ended/ })
     await until("the reason to be given", () => why.first().isVisible())
     await until("the session menu to open", () =>
@@ -340,10 +336,10 @@ describe("sending a round", () => {
     expect(mock.rounds().map((round) => round.notes.map((note) => note.id))).toEqual([[DRAFT.id]])
     expect(mock.draft()).toEqual([])
     expect(await dock(overlay).locator(".counter .rl").innerText()).toBe("Round 2")
-    const delivered = overlay
+    const queued = overlay
       .getByRole("status")
-      .filter({ hasText: /^Round 1 delivered to larkspur/ })
-    await until("the delivered toast", () => delivered.isVisible())
+      .filter({ hasText: /^Round 1 queued · waking larkspur$/ })
+    await until("the queued toast", () => queued.isVisible())
   }, 30_000)
 
   test("a second press while a send is in flight sends nothing more", async () => {
@@ -390,12 +386,44 @@ describe("sending a round", () => {
     expect(stored).toEqual([keys[0] ?? ""])
   }, 30_000)
 
+  test("rounds sent to an ended session are kept, said to be undelivered, and survive a reload", async () => {
+    const { overlay, mock, page } = await open({ pairing: GONE, pageState: SEEDED })
+    await sendButton(overlay).click()
+    const notice = overlay.getByRole("status").filter({ hasText: NOT_DELIVERED(1) })
+    await until("the not-delivered notice", () => notice.isVisible())
+    expect(
+      await overlay
+        .getByRole("status")
+        .filter({ hasText: /delivered to|queued/ })
+        .count(),
+    ).toBe(0)
+    expect(await draftCount(overlay)).toBe("0")
+    expect(mock.rounds().map((round) => [round.state.stage, round.notes.map((n) => n.id)])).toEqual(
+      [["orphaned", [DRAFT.id]]],
+    )
+
+    await page.reload()
+    await until("the notice after the reload", () => notice.isVisible())
+  }, 30_000)
+
+  test("a second undelivered round joins the first in one notice, in order", async () => {
+    const { overlay } = await open({
+      pairing: GONE,
+      pageState: { ...SEEDED, rounds: [ORPHANED] },
+    })
+    await sendButton(overlay).click()
+    const notice = overlay
+      .getByRole("status")
+      .filter({ hasText: /^Rounds 11, 12 saved, not delivered yet\./ })
+    await until("the notice for both rounds", () => notice.isVisible())
+  }, 30_000)
+
   test("a round that was never delivered shows a notice", async () => {
     const { overlay } = await open({
       pairing: LIVE,
       pageState: { drafts: [], rounds: [ORPHANED], agentNotes: [] },
     })
-    const notice = overlay.getByRole("status").filter({ hasText: "Round 11 wasn't delivered" })
+    const notice = overlay.getByRole("status").filter({ hasText: NOT_DELIVERED(11) })
     await until("the not-delivered notice", () => notice.isVisible())
   }, 30_000)
 
@@ -406,13 +434,13 @@ describe("sending a round", () => {
       pageState: { drafts: [], rounds: [], agentNotes: [] },
     })
     await socketOpen(o)
-    const notice = o.overlay.getByRole("status").filter({ hasText: "Round 11 wasn't delivered" })
+    const notice = o.overlay.getByRole("status").filter({ hasText: NOT_DELIVERED(11) })
     expect(await notice.count()).toBe(0)
     o.mock.push({ type: "round", round: ORPHANED })
     await until("the not-delivered notice", () => notice.isVisible())
-    const toast = o.overlay.getByRole("status").filter({ hasText: /^Round 11 not delivered/ })
-    await until("the not-delivered toast", () => toast.isVisible())
-    await notice.getByRole("button", { name: "Attach to larkspur" }).click({ timeout: 5000 })
+    await notice
+      .getByRole("button", { name: `Attach to larkspur · ${OTHER.process.label}` })
+      .click({ timeout: 5000 })
     await until(
       "the attach request",
       () =>
@@ -425,6 +453,27 @@ describe("sending a round", () => {
     expect(
       o.mock.requests().find((request) => request.path === OVERLAY_ROUTES.attach.path)?.body,
     ).toEqual({ owner: OTHER.owner })
+  }, 30_000)
+
+  test("a kept round offers the page's own session again once it is back", async () => {
+    const o = await open({
+      pairing: GONE,
+      liveSessions: [],
+      pageState: { drafts: [], rounds: [ORPHANED], agentNotes: [] },
+    })
+    await socketOpen(o)
+    const notice = o.overlay.getByRole("status").filter({ hasText: NOT_DELIVERED(11) })
+    await until("the not-delivered notice", () => notice.isVisible())
+    const attach = notice.getByRole("button", { name: /^Attach to / })
+    expect(await attach.count()).toBe(0)
+    o.mock.setPairing(LIVE)
+    o.mock.push({ type: "pairing", pairing: LIVE })
+    await until("the page's own session", async () => (await attach.count()) === 1)
+    await attach.click({ timeout: 5000 })
+    const attached = () =>
+      o.mock.requests().find((request) => request.path === OVERLAY_ROUTES.attach.path)
+    await until("the attach request", () => attached() !== undefined)
+    expect(attached()?.body).toEqual({ owner: LIVE.owner })
   }, 30_000)
 
   test("every overlay request carries the page's token", async () => {
@@ -728,17 +777,11 @@ describe("rounds that change after the page loaded", () => {
       pageState: { drafts: [], rounds: [QUEUED], agentNotes: [] },
     })
     expect(await dock(o.overlay).locator(".counter .rl").innerText()).toBe("Round 14")
-    const notice = o.overlay.getByRole("status").filter({ hasText: "Round 13 wasn't delivered" })
+    const notice = o.overlay.getByRole("status").filter({ hasText: NOT_DELIVERED(13) })
     expect(await notice.count()).toBe(0)
     await socketOpen(o)
     o.mock.push({ type: "round", round: QUEUED_THEN_ORPHANED })
     await until("the not-delivered notice", () => notice.isVisible())
-    await until("the not-delivered toast", () =>
-      o.overlay
-        .getByRole("status")
-        .filter({ hasText: /^Round 13 not delivered/ })
-        .isVisible(),
-    )
     expect(await dock(o.overlay).locator(".counter .rl").innerText()).toBe("Round 14")
     expect(await notice.count()).toBe(1)
   }, 30_000)
@@ -873,7 +916,7 @@ describe("session rows and state chips", () => {
     expect(await rows.nth(2).getByRole("img", { name: "codex" }).count()).toBe(1)
 
     await menu.getByRole("button", { name: "Attach to larkspur · second-process-label" }).click()
-    await until("Send to come back", () => sendButton(overlay).isEnabled())
+    await until("the menu to close", () => menu.isHidden())
     const attaches = mock
       .requests()
       .filter((request) => request.method === "POST" && request.path === OVERLAY_ROUTES.attach.path)
@@ -887,7 +930,6 @@ describe("session rows and state chips", () => {
         pageState: SEEDED,
       })
       expect(await dock(overlay).locator(".stword .w").innerText()).toBe(reason)
-      expect(await sendButton(overlay).isDisabled()).toBe(true)
     }, 30_000)
   }
 })
@@ -911,9 +953,9 @@ describe("send tooltips and queued rounds", () => {
     expect(await tipFor(o)).toBe("Nothing in this round yet")
   }, 30_000)
 
-  test("a gone session's Send says to reattach", async () => {
+  test("a gone session's Send says the round is saved and not delivered", async () => {
     const o = await open({ pairing: GONE, pageState: SEEDED })
-    expect(await tipFor(o)).toBe("Session ended — reattach first")
+    expect(await tipFor(o)).toBe("Session ended — saves the round, not delivered yet")
   }, 30_000)
 
   test("a page with no session's Send says to attach first", async () => {
@@ -1330,7 +1372,26 @@ describe("the dock's state shimmer", () => {
 
   test("a delivered send sweeps twice in the cobalt tint inside the delivered window, then goes back to the session's own state", async () => {
     const o = await open({ pairing: LIVE, pageState: SEEDED })
+    await socketOpen(o)
     await sendButton(o.overlay).click()
+    await until("the draft to empty", async () => (await draftCount(o.overlay)) === "0")
+    expect(await dockClass(o.overlay)).toContain("s-live")
+    const [sent] = o.mock.rounds()
+    if (sent?.state.stage !== "queued") throw new Error("the mock stored no queued round")
+    const { queuedAt, idempotencyKey } = sent.state
+    o.mock.push({
+      type: "round",
+      round: {
+        ...sent,
+        state: {
+          stage: "announced",
+          queuedAt,
+          idempotencyKey,
+          announcedAt: queuedAt,
+          generation: LIVE.generation,
+        },
+      },
+    })
     const seen = await waitFor(
       "the delivered shimmer",
       async () => {

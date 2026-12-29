@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { cp } from "node:fs/promises"
 import { POINTER_LINE, RoundId, RoundsResult } from "@iter8/protocol"
-import { errors, type Locator, type Page } from "playwright"
+import type { Locator, Page } from "playwright"
 import { type AgentSession, startAgentSession } from "../../rig/agent"
 import { launchChromium, newPage } from "../../rig/browser"
 import { fixtureDir } from "../../rig/fixtures"
@@ -66,13 +66,15 @@ async function setUp(
     page,
     send: page.getByRole("button", { name: /^(Send|Queue)$/ }),
     gone: page.getByRole("dialog", { name: "Session ended" }),
-    orphanNotice: page.getByRole("status").filter({ hasText: /Round \d+ wasn't delivered/ }),
+    orphanNotice: page
+      .getByRole("status")
+      .filter({ hasText: /Rounds? [\d, ]+ saved, not delivered yet\. / }),
     attachSurvivor: (scope) =>
       scope.getByRole("button", { name: /^Attach to / }).filter({ hasText: survivor.label }),
   }
 }
 
-test("a page whose session died refuses Send and reattaches in one click without losing a note", async () => {
+test("a page whose session died keeps the notes sent to it, across a reload, and delivers them on reattaching", async () => {
   const disposers: (() => Promise<unknown>)[] = []
   try {
     const { dying, survivor, page, send, gone, orphanNotice, attachSurvivor } = await setUp(
@@ -93,32 +95,30 @@ test("a page whose session died refuses Send and reattaches in one click without
     })
 
     await dying.crash()
-    try {
-      await send.click({ timeout: 2_000 })
-    } catch (error) {
-      if (!(error instanceof errors.TimeoutError)) throw error
-    }
-
-    const sentToast = page
-      .getByRole("status")
-      .filter({ hasText: /Round \d+ (delivered to|queued)/ })
-    let sawSent = false
     await waitFor(
-      "the page to show the session ended with Send disabled and the live session offered",
-      async () => {
-        if ((await sentToast.count()) > 0) sawSent = true
-        if (await send.isEnabled()) return null
-        return (await attachSurvivor(gone).count()) > 0 ? true : null
-      },
+      "the page to show the session ended with the live session offered",
+      async () => ((await attachSurvivor(gone).count()) > 0 ? true : null),
       { timeoutMs: UI_TIMEOUT_MS, everyMs: 50 },
     )
-    if (sawSent || (await orphanNotice.count()) > 0) {
-      await waitFor(
-        "the accepted round to show as not delivered",
-        async () => ((await orphanNotice.count()) > 0 ? true : null),
-        { timeoutMs: UI_TIMEOUT_MS },
-      )
-    }
+    await send.click()
+    await waitFor(
+      "the page to say the round is saved and not delivered",
+      async () => ((await orphanNotice.count()) > 0 ? true : null),
+      { timeoutMs: UI_TIMEOUT_MS, everyMs: 50 },
+    )
+    expect(
+      await page
+        .getByRole("status")
+        .filter({ hasText: /delivered to|queued/ })
+        .count(),
+    ).toBe(0)
+
+    await page.reload()
+    await waitFor(
+      "the page to say so again after a reload",
+      async () => ((await orphanNotice.count()) > 0 ? true : null),
+      { timeoutMs: UI_TIMEOUT_MS, everyMs: 50 },
+    )
 
     await attachSurvivor(gone).click()
     await waitFor(
@@ -132,7 +132,6 @@ test("a page whose session died refuses Send and reattaches in one click without
           : null,
       { timeoutMs: UI_TIMEOUT_MS },
     )
-    if (await send.isEnabled()) await sendRound(page)
 
     await waitFor(
       "the live session to be woken",
@@ -187,7 +186,9 @@ test("a round queued for a session that died before picking it up shows as not d
 
     await dying.crash()
 
-    const failure = orphanNotice.filter({ hasText: `Round ${round.slice(1)} wasn't delivered` })
+    const failure = orphanNotice.filter({
+      hasText: `Round ${round.slice(1)} saved, not delivered yet. `,
+    })
     await waitFor(
       "the page to show the round as not delivered",
       async () => ((await attachSurvivor(failure).count()) > 0 ? true : null),
