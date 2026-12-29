@@ -13,6 +13,8 @@ For earlier history, see the git tags.
 - A page whose session has ended still takes notes. Send keeps the round, and the page says "Saved, not delivered yet. This session gets it if it runs again, or attach the page to another." The round is delivered, with any others in the order they were sent, when the session is resumed in a new process or the page is attached to a session. Before, Send was refused until the page was attached to a live session.
 - After Send, the page says "queued · waking" the session, and "delivered" only once the session has been told of the round. Before, it said "delivered" as soon as the round was stored.
 
+## [0.5.3] - 2026-12-27
+
 ### Fixed
 
 - A page takes notes again when its session is resumed in a new process, as RuCode does with a thread it had put to sleep. Its rounds and conversation come along, and rounds the old process never opened are delivered to the new one, even if the old one had already been told; before, the page said "Session ended" for good. The dialog that opened when the session ended closes again when it comes back.

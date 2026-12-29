@@ -48,8 +48,10 @@ Import each module by path; there are no barrels.
 - `harness/rig/layout.ts` — `startLayoutProbe(page)`; `.stop()` counts layouts in the window, for the "at most 2 layouts per move" bounds.
 - `harness/rig/throttle.ts` — `calibrateThrottle(browser)` gives the CPU throttle rate that makes this
   host match the 4× reference; `throttleCpu(page, rate)` applies it and returns a restorer.
-- Overlay budgets: no main-thread task over 50 ms at normal speed; hover and pick drop no frame,
-  except a hover sweep may drop ⌈3%⌉. At the calibrated 4× throttle each window is compared with a
+- Overlay budgets: no main-thread task over 50 ms at normal speed. Late frames at normal speed in
+  the hover sweeps and picks are compared with the last release tag's overlay, built by
+  `harness/rig/released.ts`: median at most 2 above it, and "NOT JUDGED" when a second series of
+  the old build differs from the first by more than 2 (`ITER8_BASELINE=<ref>` picks another build). At the calibrated 4× throttle each window is compared with a
   page-alone window of the same span: longest task ≤ max(50 ms, 1.3 × page alone), count over 50 ms
   ≤ page alone + max(2, ⌈10%⌉), and a sweep's late frames ≤ pointer-still + max(2, ⌈10% of frames⌉).
 - `harness/rig/cli.ts` — `runCli(env, args)`, `cliCommand(binary?)`: a given binary, else

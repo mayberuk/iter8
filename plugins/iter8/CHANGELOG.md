@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.4.5 — 2026-12-28
 
+- Pin iter8 v0.5.3: a page takes notes again when its session is resumed in a new process, the round sheet and toolbar fit a phone, and Send works on a page opened over plain HTTP from another device.
 - A forked session registers as a new session, not as a resumed one, so it can never take over the pages of the session it was forked from.
 
 ## 0.4.4 — 2026-12-22
