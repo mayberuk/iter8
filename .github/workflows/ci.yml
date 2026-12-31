@@ -4,17 +4,23 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # The workflow name keeps a nightly run on main and a merge's run from cancelling each other.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   plan:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       pull-requests: read
@@ -29,10 +35,12 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
+          FULL: ${{ inputs.full }}
         run: bash .github/scripts/plan.sh | tee -a "$GITHUB_OUTPUT"
 
   static:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -56,6 +64,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.tests == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -80,7 +89,7 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run setup:browsers --with-deps
       - run: bun run build
-      - run: ITER8_TEST_WORKERS=$(nproc) bun run test:suite --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      - run: ITER8_TEST_WORKERS=$(nproc) bun run test:suite --shard=${{ matrix.shard }}/${{ strategy.job-total }} --timings=.github/test-timings.json
 
   # The one check the branch ruleset requires. It must be always(), not !cancelled():
   # a skipped required check counts as passed.
@@ -88,6 +97,7 @@ jobs:
     if: always()
     needs: [plan, static, test]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
       statuses: write
