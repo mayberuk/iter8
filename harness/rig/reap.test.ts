@@ -16,7 +16,7 @@ const alive = (pid: number): boolean => {
 
 async function startOrphanable(mode: "exit" | "hang") {
   const child = Bun.spawn([process.execPath, probe, mode], {
-    stdin: "ignore",
+    stdin: "pipe",
     stdout: "pipe",
     stderr: "inherit",
   })
@@ -47,6 +47,7 @@ const serviceGone = (pid: number) =>
 test("a service started through the rig dies when its process exits without running teardown", async () => {
   const { child, servicePid } = await startOrphanable("exit")
   try {
+    child.stdin.end()
     await child.exited
     await serviceGone(servicePid)
   } finally {
