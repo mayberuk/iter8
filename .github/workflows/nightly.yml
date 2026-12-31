@@ -1,0 +1,22 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+  push:
+    branches: [ci/time-limits-groups-nightly]
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    uses: ./.github/workflows/ci.yml
+    # A called workflow cannot widen these: without statuses: write the run does not start.
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    with:
+      full: true

@@ -2,6 +2,11 @@
 # Decides whether a change needs the test suite. Expects a checkout of depth 2, where HEAD^1 is the base.
 set -euo pipefail
 
+if [ "${FULL-}" = true ]; then
+  echo tests=true
+  exit 0
+fi
+
 tests=true
 changed=$(git diff --name-only --no-renames HEAD^1 HEAD) || changed=
 

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test"
 import { chmod, mkdir, mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import { z } from "zod"
 import { RELEASE_ASSETS } from "./release"
 
@@ -23,6 +24,7 @@ const workflowSchema = z.object({
     z.string(),
     z.object({
       "runs-on": z.string(),
+      "timeout-minutes": z.number(),
       needs: z.union([z.string(), z.array(z.string())]).optional(),
       permissions: z.record(z.string(), z.string()).optional(),
       env: z.record(z.string(), z.string()).optional(),
@@ -101,11 +103,41 @@ async function runStep(
 
 test("CI runs on main pushes and pull requests, cancelling superseded runs", async () => {
   const workflow = await readWorkflow("ci")
-  expect(workflow.on).toEqual({ push: { branches: ["main"] }, pull_request: null })
+  expect(workflow.on).toEqual({
+    push: { branches: ["main"] },
+    pull_request: null,
+    workflow_call: { inputs: { full: { type: "boolean" } } },
+  })
   expect(workflow.concurrency).toEqual({
-    group: `ci-\${{ github.ref }}`,
+    group: `ci-\${{ github.workflow }}-\${{ github.ref }}`,
     "cancel-in-progress": true,
   })
+})
+
+test("the nightly run, scheduled or started by hand, is CI with nothing skipped", async () => {
+  const nightly = z
+    .object({
+      on: z.record(z.string(), z.unknown()),
+      jobs: z.record(z.string(), z.object({ uses: z.string(), with: z.unknown() })),
+    })
+    .parse(Bun.YAML.parse(await Bun.file(workflowUrl("nightly")).text()))
+  expect(Object.keys(nightly.on)).toEqual(expect.arrayContaining(["schedule", "workflow_dispatch"]))
+  expect(Object.values(nightly.jobs)).toEqual([
+    { uses: "./.github/workflows/ci.yml", with: { full: true } },
+  ])
+})
+
+test("a full run tests a change that would otherwise skip the tests", async () => {
+  const script = fileURLToPath(new URL("../.github/scripts/plan.sh", import.meta.url))
+  const plan = (env: Record<string, string>) =>
+    inScratch(async (dir) => {
+      await writeFake(dir, "bin/git")
+      await Bun.write(join(dir, "bin/git"), "#!/bin/sh\necho README.md\n")
+      const step = { run: `bash "${script}"` }
+      return (await runStep(dir, step, { GITHUB_EVENT_NAME: "pull_request", ...env })).stdout
+    })
+  expect(await plan({})).toBe("tests=false\n")
+  expect(await plan({ FULL: "true" })).toBe("tests=true\n")
 })
 
 test("CI splits the release gate into static checks and test shards, one test worker per core", async () => {
@@ -116,7 +148,7 @@ test("CI splits the release gate into static checks and test shards, one test wo
     "bun install --frozen-lockfile",
     "bun run setup:browsers --with-deps",
     "bun run build",
-    `ITER8_TEST_WORKERS=$(nproc) bun run test:suite --shard=\${{ matrix.shard }}/\${{ strategy.job-total }}`,
+    `ITER8_TEST_WORKERS=$(nproc) bun run test:suite --shard=\${{ matrix.shard }}/\${{ strategy.job-total }} --timings=.github/test-timings.json`,
   ])
   const release = (await readWorkflow("release")).jobs.check?.steps.map(({ run }) => run)
   expect(release?.at(-1)).toBe("ITER8_TEST_WORKERS=$(nproc) bun run check:ci")
