@@ -148,7 +148,7 @@ test("CI splits the release gate into static checks and test shards, one test wo
     "bun install --frozen-lockfile",
     "bun run setup:browsers --with-deps",
     "bun run build",
-    `ITER8_TEST_WORKERS=$(nproc) bun run test:suite --shard=\${{ matrix.shard }}/\${{ strategy.job-total }} --timings=.github/test-timings.json`,
+    `ITER8_TEST_WORKERS=$(nproc) bun run test:suite --shard=\${{ matrix.shard }}/\${{ strategy.job-total }} --timings=.github/test-timings.json --update-timings`,
   ])
   const release = (await readWorkflow("release")).jobs.check?.steps.map(({ run }) => run)
   expect(release?.at(-1)).toBe("ITER8_TEST_WORKERS=$(nproc) bun run check:ci")
