@@ -32,6 +32,8 @@ Run `bun run check` for the full gate: typecheck, lint, knip, dependency-cruiser
 
 CI runs the same gate without the performance-budget suite (`bun run check:static` in one job, `bun run test:suite` split across three), because a shared runner's frame timing says more about the runner than about iter8. Before tagging a release, a maintainer runs `bun run test:budget` on a quiet machine.
 
+The shards are cut by the per-file durations in `.github/test-timings.json`. When they drift apart, regenerate it on a CI run: add `--update-timings` to the test step, upload each shard's copy and merge their `files`. A file with no entry counts as median length. A nightly workflow runs the CI jobs with no skips.
+
 `bun run build` writes the host binary to `dist/iter8` and the overlay bundles to `dist/overlay/`.
 
 `bun run release` builds the linux-x64 and darwin-arm64 releases.
