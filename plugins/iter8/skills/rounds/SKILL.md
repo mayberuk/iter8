@@ -41,7 +41,11 @@ Use the plain terminal instructions if the variable is unset or has any other va
    and check that it renders the element before editing. Use the confidence
    label to decide how far to trust the line.
 
-4. Act by intent. Edit for `fix` and `change`. Answer for `question`. Leave the
+4. Before working on a note that asks for more than one thing, split it, one short line per
+   request: `iter8 split <NOTE> "<first request>" "<second request>"`. Include requests that
+   come as an aside inside a longer text, because those get skipped.
+
+   Act by intent. Edit for `fix` and `change`. Answer for `question`. Leave the
    element as it is for `keep`.
 
 5. Resolve each note after the change or answer is complete. For `keep`, resolve
@@ -57,6 +61,14 @@ Use the plain terminal instructions if the variable is unset or has any other va
    A note held for a later build is not left open; reply naming where it is recorded
    and close it with `iter8 done <NOTE> --reply "held: recorded in <doc path> for <build>"`.
    Inside RuCode, add `--json` to that held-note command.
+
+   Close with proof whenever something can show the result: add `--proof <path or link>`, for
+   example a screenshot, a test log or a pull request. Close a split note part by part with
+   `--part <number>`; the note closes with its last part. A note or part closes once. To add a
+   proof you forgot, run `iter8 done` again with `--proof` and no `--reply`.
+
+   Before you say a round is finished, run `iter8 rounds --check <ROUND>` and deal with what it
+   lists, or say why it stays.
 
 6. Answer page messages in the turn. Your replies in a turn are shown on the page
    the session is working for, as finished messages. Keep resolving notes with

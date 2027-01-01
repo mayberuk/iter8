@@ -63,7 +63,7 @@ main() {
     esac
   fi
   version="${version#v}"
-  printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$' ||
+  printf '%s' "$version" | grep -E '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$' >/dev/null ||
     die "'$version' is not a version like 1.2.3"
 
   bin_dir="${ITER8_BIN_DIR:-$HOME/.local/bin}"
@@ -79,7 +79,7 @@ main() {
   expected="$(awk -v name="$asset" '$2 == name { print $1 }' "$TMP/SHA256SUMS")"
   [ -n "$expected" ] || die "SHA256SUMS has no entry for $asset"
   [ "$(printf '%s\n' "$expected" | wc -l | tr -d ' ')" = 1 ] || die "SHA256SUMS lists $asset more than once"
-  printf '%s' "$expected" | grep -Eq '^[0-9A-Fa-f]{64}$' || die "SHA256SUMS has a malformed checksum for $asset"
+  printf '%s' "$expected" | grep -E '^[0-9A-Fa-f]{64}$' >/dev/null || die "SHA256SUMS has a malformed checksum for $asset"
   expected="$(printf '%s' "$expected" | tr 'A-F' 'a-f')"
   actual="$(hash_of "$TMP/asset")"
   [ "$actual" = "$expected" ] || die "checksum mismatch for $asset; nothing was installed"
