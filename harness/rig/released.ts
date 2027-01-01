@@ -8,6 +8,8 @@ const REPO = Bun.fileURLToPath(new URL("../../", import.meta.url))
 const ROUNDS = 6
 // Also the most the two old-build series may differ.
 const LATE_MARGIN = 2
+// One throttled run swings by more than 2× on an unchanged build, so each build is judged by its median.
+const THROTTLED_ROUNDS = 5
 
 async function run(cmd: string[], cwd: string): Promise<string> {
   const child = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" })
@@ -130,6 +132,67 @@ export async function expectNoMoreLateFrames(
   if (noisy.length > 0) {
     throw new Error(
       `NOT JUDGED: machine too busy, the two ${released.ref} series differ by more than ${LATE_MARGIN} in ${noisy.join(", ")}. Run again on a quieter machine.\n${report}`,
+    )
+  }
+}
+
+/** One run's named measurements, all "lower is better". */
+export type Metrics = Record<string, number>
+
+export type Judged = { metric: string; margin: number }
+
+function medianOf(runs: Metrics[], metric: string): number {
+  return median(
+    runs.map((run) => {
+      const value = run[metric]
+      if (value === undefined) throw new Error(`a run has no metric ${metric}`)
+      return value
+    }),
+  )
+}
+
+/** The judged metrics whose current median exceeds the released median × (1 + margin). */
+export function slowerMetrics(released: Metrics[], current: Metrics[], judged: Judged[]): string[] {
+  return judged
+    .filter(
+      ({ metric, margin }) => medianOf(current, metric) > medianOf(released, metric) * (1 + margin),
+    )
+    .map(({ metric }) => metric)
+}
+
+/**
+ * Runs the released and current builds alternately, flipping the order each round, logs one
+ * `SAMPLE` line per metric and fails when a judged metric is slower than released.
+ */
+export async function expectNoSlowerThanReleased(
+  released: ReleasedOverlay,
+  currentDir: string,
+  measure: (overlayDir: string) => Promise<Metrics>,
+  judged: Judged[],
+): Promise<void> {
+  const old = { name: released.ref, dir: released.overlayDir, runs: [] as Metrics[] }
+  const current = { name: "current", dir: currentDir, runs: [] as Metrics[] }
+  for (let round = 0; round < THROTTLED_ROUNDS; round++) {
+    for (const build of round % 2 ? [current, old] : [old, current]) {
+      try {
+        build.runs.push(await measure(build.dir))
+      } catch (cause) {
+        throw new Error(`round ${round + 1}, ${build.name}: ${cause}`, { cause })
+      }
+    }
+  }
+
+  const values = (runs: Metrics[], metric: string) =>
+    runs.map((run) => run[metric]?.toFixed(1)).join(",")
+  const lines = Object.keys(old.runs[0] ?? {}).map(
+    (metric) =>
+      `SAMPLE metric=${metric} ref=${released.ref} released=${values(old.runs, metric)} current=${values(current.runs, metric)} releasedMedian=${medianOf(old.runs, metric).toFixed(1)} currentMedian=${medianOf(current.runs, metric).toFixed(1)}`,
+  )
+  for (const line of lines) console.info(line)
+  const slower = slowerMetrics(old.runs, current.runs, judged)
+  if (slower.length > 0) {
+    throw new Error(
+      `FAIL: ${slower.join(", ")} slower than ${released.ref} by more than the margin\n${lines.join("\n")}`,
     )
   }
 }
