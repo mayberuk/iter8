@@ -109,13 +109,13 @@ jobs:
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
           jq -e '.plan.outputs.tests as $tests | all(to_entries[]; .value.result == "success"
             or (.key == "test" and .value.result == "skipped" and $tests == "false"))' <<<"$NEEDS" >/dev/null
-      # Forks and dependabot get a read-only token, so main runs in full after their merges.
+      # Forks get a read-only token, so main runs in full after their merges.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        if: github.event.pull_request.head.repo.full_name == github.repository
         with:
           persist-credentials: false
       - name: Record the tested tree
-        if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+        if: github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
