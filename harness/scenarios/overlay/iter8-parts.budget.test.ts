@@ -18,7 +18,7 @@ import {
 import type { Scratch } from "../../rig/scratch"
 import { calibrateThrottle, throttleCpu } from "../../rig/throttle"
 import { waitFor } from "../../rig/wait"
-import { buildOverlay, openOverlay } from "./support"
+import { buildOverlay, openOverlay, restingBox } from "./support"
 
 const TASK_BUDGET_MS = 50
 const PASSES = 4
@@ -196,8 +196,7 @@ async function run(overlayDir: string, rate: number) {
     await o.overlay.getByRole("button", { name: "Open round sheet" }).click()
     const sheet = o.overlay.locator("[data-iter8-part='sheet']")
     await waitFor("the round sheet", async () => ((await sheet.isVisible()) ? true : null))
-    const box = await sheet.boundingBox()
-    if (!box) throw new Error("the sheet has no box")
+    const box = await restingBox(sheet)
     const grid = {
       left: box.x + 8,
       top: box.y + 8,
@@ -215,8 +214,7 @@ async function run(overlayDir: string, rate: number) {
     await o.page.keyboard.down("Alt")
     await o.page.mouse.move(grid.left, grid.top)
 
-    const header = await o.overlay.locator("[data-iter8-part='sheet.header']").boundingBox()
-    if (!header) throw new Error("the sheet header has no box")
+    const header = await restingBox(o.overlay.locator("[data-iter8-part='sheet.header']"), sheet)
     const uploads = () =>
       o.mock
         .requests()

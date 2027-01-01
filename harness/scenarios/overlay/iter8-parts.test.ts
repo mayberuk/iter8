@@ -10,7 +10,7 @@ import { fixtureDir } from "../../rig/fixtures"
 import type { Scratch } from "../../rig/scratch"
 import { waitFor } from "../../rig/wait"
 import type { PartsEngine } from "./parts.entry"
-import { buildOverlay, openOverlay } from "./support"
+import { buildOverlay, openOverlay, restingBox } from "./support"
 
 const STATIC = fixtureDir("static")
 const CARD = '[data-source-target="card"]'
@@ -114,6 +114,30 @@ async function pickRing(o: Opened) {
 }
 
 describe("picking an overlay part with the modifier held", () => {
+  test(
+    "a sheet measured while it slides in is measured, and picked, where it comes to rest",
+    async () => {
+      const o = await open()
+      await o.overlay.getByRole("button", { name: "Open round sheet" }).click()
+      const sheet = part(o, "sheet")
+      await sheet.evaluate((el: HTMLElement) => {
+        el.style.animationDuration = "2s"
+      })
+
+      const box = await restingBox(sheet)
+      const header = await restingBox(part(o, "sheet.header"), sheet)
+      const inset = await sheet.evaluate((el) => Number.parseFloat(getComputedStyle(el).right))
+      const viewport = await o.page.evaluate(() => window.innerWidth)
+      expect(box.x + box.width).toBeCloseTo(viewport - inset, 0)
+
+      await startPicking(o)
+      await o.page.keyboard.down("Alt")
+      await o.page.mouse.click(header.x + header.width / 2, header.y + header.height / 2)
+      await until("the composer", () => dialog(o).isVisible())
+    },
+    TEST_MS,
+  )
+
   test(
     "hovering the dock ring highlights the ring's own box and names the part and its source",
     async () => {
