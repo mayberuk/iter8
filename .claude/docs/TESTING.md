@@ -55,6 +55,7 @@ Import each module by path; there are no barrels.
   the old build differs from the first by more than 2 (`ITER8_BASELINE=<ref>` picks another build). At the calibrated 4× throttle each window is compared with a
   page-alone window of the same span: longest task ≤ max(50 ms, 1.3 × page alone), count over 50 ms
   ≤ page alone + max(2, ⌈10%⌉), and a sweep's late frames ≤ pointer-still + max(2, ⌈10% of frames⌉).
+  Overlay-part hover and pick (`iter8-parts.budget.test.ts`) are judged at normal speed only.
 - `harness/rig/cli.ts` — `runCli(env, args)`, `cliCommand(binary?)`: a given binary, else
   `ITER8_TEST_BINARY`, else `bun apps/iter8/src/main.ts`.
 - `harness/rig/reap.ts` — `reapWithParent(child, { group? })`: kills a spawned service, agent stub
