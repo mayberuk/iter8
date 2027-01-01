@@ -1854,6 +1854,151 @@ describe("agent routes", () => {
     })
   })
 
+  test("a second /done answers 409 with the first closing and preserves it", async () => {
+    const t = setup()
+    const session = await t.startSession(4821, "owner-session")
+    const { page } = await t.openServer(session)
+    const round = t.sendRound(page.id, "Fix the title.")
+    const [note] = round.notes
+    if (!note) throw new Error("Expected a note")
+    const body = { note: note.id, identities: session.identities, owner: null }
+    const proof = "/tmp/shot.png"
+    const first = await t.post("/done", { ...body, reply: null, proof })
+    expect(first.status).toBe(200)
+
+    const response = await t.post("/done", { ...body, reply: "New reply" })
+    expect(response.status).toBe(409)
+    expect(await response.text()).toBe(
+      `${note.id} is already done since 2026-10-09T18:00:00.000Z, proof: /tmp/shot.png. Nothing was changed.`,
+    )
+    expect(t.inbox.round(round.id)?.notes[0]?.resolution).toEqual({
+      status: "done",
+      at: "2026-10-09T18:00:00.000Z",
+      proof,
+    })
+  })
+
+  test("rounds check returns only the requested round without claiming it or changing focus", async () => {
+    const t = setup()
+    const session = await t.startSession(4821, "owner-session")
+    const { page } = await t.openServer(session)
+    const older = t.sendRound(page.id, "Fix the footer.")
+    t.inbox.claim(older.id)
+    const round = t.sendRound(page.id, "Fix the title.")
+    const response = await t.post("/rounds", {
+      check: round.id,
+      identities: session.identities,
+      owner: null,
+    })
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual({
+      rounds: [
+        {
+          id: round.id,
+          pageId: page.id,
+          owner: session.ownerId,
+          stage: "queued",
+          noteCount: 1,
+          doneCount: 0,
+          answeredCount: 0,
+        },
+      ],
+      check: {
+        roundId: round.id,
+        open: [{ noteId: round.notes[0]?.id, part: null }],
+        withoutProof: [],
+        neverSplit: [],
+      },
+    })
+    expect(t.inbox.round(round.id)).toEqual(round)
+    expect(t.inbox.conversation.focus(session.ownerId)).toEqual({
+      pageId: page.id,
+      roundId: older.id,
+    })
+  })
+
+  test("rounds check refuses another owner's round", async () => {
+    const t = setup()
+    const session = await t.startSession(4821, "owner-session")
+    const other = await t.startSession(5133, "other-session")
+    const { page } = await t.openServer(session)
+    const round = t.sendRound(page.id, "Fix the title.")
+    const response = await t.post("/rounds", {
+      check: round.id,
+      identities: [],
+      owner: other.ownerId,
+    })
+    expect(response.status).toBe(409)
+    expect(await response.text()).toBe(`Round ${round.id} belongs to another owner`)
+    expect(t.inbox.round(round.id)).toEqual(round)
+  })
+
+  test("rounds check returns 404 for an unknown round", async () => {
+    const t = setup()
+    const response = await t.post("/rounds", { check: "R404", identities: [], owner: null })
+    expect(response.status).toBe(404)
+    expect(await response.text()).toBe("Unknown round R404")
+  })
+
+  test.each([
+    ["one request", "sent", ["Fix the title."], 400],
+    ["blank text", "sent", ["Fix the title.", " "], 400],
+    ["multiline text", "sent", ["Fix the title.", "Fix\nthe footer."], 400],
+    ["overlong text", "sent", ["Fix the title.", "x".repeat(501)], 400],
+    ["another owner's note", "sent", ["Fix the title.", "Fix the footer."], 409],
+    ["draft note", "draft", ["Fix the title.", "Fix the footer."], 404],
+    ["unknown note", "unknown", ["Fix the title.", "Fix the footer."], 404],
+  ] as const)("split refuses %s", async (name, kind, requests, status) => {
+    const t = setup()
+    const session = await t.startSession(4821, "owner-session")
+    const other = await t.startSession(5133, "other-session")
+    const { page } = await t.openServer(session)
+    const round = t.sendRound(page.id, "Fix the title.")
+    const [sent] = round.notes
+    if (!sent) throw new Error("Expected a note")
+    const note =
+      kind === "draft"
+        ? t.inbox.createDraft(page.id, DraftBody.parse(sent)).id
+        : kind === "unknown"
+          ? "N404"
+          : sent.id
+    const owner = name === "another owner's note" ? other.ownerId : session.ownerId
+    const response = await t.post("/split", { note, requests, identities: [], owner })
+    expect(response.status).toBe(status)
+    if (status === 409)
+      expect(await response.text()).toBe(`Note ${note} belongs to another owner's round`)
+    if (status === 404) expect(await response.text()).toBe(`Unknown note ${note}`)
+    expect(t.inbox.round(round.id)).toEqual(round)
+  })
+
+  test("split pushes the updated round with every open part to its page", async () => {
+    const t = setup()
+    const session = await t.startSession(4821, "owner-session")
+    const { page } = await t.openServer(session)
+    const round = t.sendRound(page.id, "Fix the title and footer.")
+    const [note] = round.notes
+    if (!note) throw new Error("Expected a note")
+    const messages = t.socket(page.id)
+    const response = await t.post("/split", {
+      note: note.id,
+      requests: ["Fix the title.", "Fix the footer."],
+      identities: [],
+      owner: session.ownerId,
+    })
+    expect(response.status).toBe(200)
+    const parts = [
+      { text: "Fix the title.", resolution: { status: "open" as const } },
+      { text: "Fix the footer.", resolution: { status: "open" as const } },
+    ]
+    expect(await response.json()).toEqual({ roundId: round.id, noteId: note.id, parts })
+    expect(messages).toEqual([
+      {
+        type: "round",
+        round: { ...round, notes: [{ ...note, resolution: { status: "open", parts } }] },
+      },
+    ])
+  })
+
   test("done on an unknown note is 404", async () => {
     const t = setup()
     const response = await t.post("/done", {
@@ -2869,10 +3014,14 @@ describe("agent routes, in depth", () => {
       ["/attach", { ...caller }],
       ["/rounds", {}],
       ["/rounds", { identities: "nope", owner: null }],
+      ["/rounds", { ...caller, check: "N1" }],
       ["/show", {}],
       ["/show", { ...caller }],
       ["/done", {}],
       ["/done", { ...caller, note: "N1", reply: "" }],
+      ["/done", { ...caller, note: "N1", reply: null, part: 1.5 }],
+      ["/done", { ...caller, note: "N1", reply: null, proof: "javascript:void(0)" }],
+      ["/done", { ...caller, note: "N1", reply: null, proof: "shot.png" }],
       ["/done", { ...caller, note: "N1" }],
       ["/note", {}],
       ["/note", { ...caller, page: page.id, intent: "fix", body: "x", at: [] }],

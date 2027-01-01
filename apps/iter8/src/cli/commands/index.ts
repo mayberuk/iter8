@@ -11,6 +11,7 @@ import { rounds } from "./rounds"
 import { run } from "./run"
 import { setup } from "./setup"
 import { show } from "./show"
+import { split } from "./split"
 import { status } from "./status"
 import { version } from "./version"
 
@@ -23,6 +24,7 @@ export function cliCommands(deps: CliDeps): Record<string, CommandDef> {
     attach: attach(deps),
     rounds: rounds(deps),
     show: show(deps),
+    split: split(deps),
     done: done(deps),
     note: note(deps),
     status: status(deps),

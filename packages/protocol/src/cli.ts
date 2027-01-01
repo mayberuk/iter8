@@ -2,7 +2,7 @@ import { z } from "zod"
 import { AnchorStatus } from "./anchor"
 import { Capture } from "./capture"
 import { MachineId, NoteId, RoundId } from "./ids"
-import { ClosedResolution, Intent, Note } from "./note"
+import { ClosedResolution, Intent, Note, NotePart } from "./note"
 import { HttpUrl, Page, Port } from "./page"
 import { Pairing } from "./pairing"
 import { Round, RoundStage, RoundSummary } from "./round"
@@ -18,6 +18,7 @@ export const CliCommand = z.enum([
   "attach",
   "rounds",
   "show",
+  "split",
   "done",
   "note",
   "status",
@@ -70,7 +71,21 @@ export type OpenResult = z.infer<typeof OpenResult>
 export const PairResult = z.object({ pairing: Pairing })
 export type PairResult = z.infer<typeof PairResult>
 
-export const RoundsResult = z.object({ rounds: z.array(RoundSummary) })
+const PartNumber = z.number().int().positive()
+const RequestRef = z.object({ noteId: NoteId, part: PartNumber.nullable() })
+
+export const RoundCheck = z.object({
+  roundId: RoundId,
+  open: z.array(RequestRef),
+  withoutProof: z.array(RequestRef),
+  neverSplit: z.array(NoteId),
+})
+export type RoundCheck = z.infer<typeof RoundCheck>
+
+export const RoundsResult = z.object({
+  rounds: z.array(RoundSummary),
+  check: RoundCheck.optional(),
+})
 export type RoundsResult = z.infer<typeof RoundsResult>
 
 /** Running `show` claims the round. Captured page data stays under its own untrusted key. */
@@ -93,9 +108,17 @@ export const ShowResult = z.object({
 })
 export type ShowResult = z.infer<typeof ShowResult>
 
+export const SplitResult = z.object({
+  roundId: RoundId,
+  noteId: NoteId,
+  parts: z.array(NotePart).min(2),
+})
+export type SplitResult = z.infer<typeof SplitResult>
+
 export const DoneResult = z.object({
   roundId: RoundId,
   noteId: NoteId,
+  part: PartNumber.optional(),
   resolution: ClosedResolution,
 })
 export type DoneResult = z.infer<typeof DoneResult>
@@ -139,6 +162,8 @@ export type CliCommandSpec = {
   positionals: readonly string[]
   /** Any number of the positionals may be left off the end. */
   positionalsOptional?: true
+  /** The last positional may be supplied more than once. */
+  positionalsRepeat?: true
   /** Names the arguments taken after `--`. */
   trailing?: string
   flags: readonly CliFlag[]
@@ -199,9 +224,9 @@ export const CLI_SURFACE = {
     owner: AGENT_OWNER,
   },
   rounds: {
-    summary: "List the rounds sent to the resolved owner",
+    summary: "List rounds for the resolved owner, or check a round for unfinished requests",
     positionals: [],
-    flags: [ownerFlag],
+    flags: [{ name: "check", value: "text", repeatable: false, required: false }, ownerFlag],
     output: RoundsResult,
     owner: AGENT_OWNER,
   },
@@ -212,10 +237,23 @@ export const CLI_SURFACE = {
     output: ShowResult,
     owner: AGENT_OWNER,
   },
+  split: {
+    summary: "Split a sent note into two or more requests",
+    positionals: ["NOTE", "REQUEST"],
+    positionalsRepeat: true,
+    flags: [ownerFlag],
+    output: SplitResult,
+    owner: AGENT_OWNER,
+  },
   done: {
-    summary: "Mark a note done, or answered when --reply gives the text",
+    summary: "Mark a note or part done, or answered when --reply gives the text",
     positionals: ["NOTE"],
-    flags: [{ name: "reply", value: "text", repeatable: false, required: false }, ownerFlag],
+    flags: [
+      { name: "reply", value: "text", repeatable: false, required: false },
+      { name: "part", value: "integer", repeatable: false, required: false },
+      { name: "proof", value: "text", repeatable: false, required: false },
+      ownerFlag,
+    ],
     output: DoneResult,
     owner: AGENT_OWNER,
   },

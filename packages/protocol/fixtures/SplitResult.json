@@ -1,0 +1,8 @@
+{
+  "roundId": "R1",
+  "noteId": "N1",
+  "parts": [
+    { "text": "Make the title larger.", "resolution": { "status": "open" } },
+    { "text": "Align the label.", "resolution": { "status": "open" } }
+  ]
+}

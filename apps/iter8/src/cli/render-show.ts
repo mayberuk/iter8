@@ -1,4 +1,12 @@
-import { CLI_NAME, CLI_SURFACE, type NoteId, type ShowResult } from "@iter8/protocol"
+import { CLI_NAME, CLI_SURFACE, type NoteId, type NotePart, type ShowResult } from "@iter8/protocol"
+
+function resolutionLines(resolution: NotePart["resolution"]): string[] {
+  if (resolution.status === "open") return ["Resolution: open"]
+  const lines = [`Resolution: ${resolution.status} at ${resolution.at}`]
+  if (resolution.status === "answered") lines.push(`Reply: ${resolution.reply}`)
+  if (resolution.proof !== undefined) lines.push(`Proof: ${resolution.proof}`)
+  return lines
+}
 
 function fenced(text: string): string[] {
   let length = 3
@@ -59,10 +67,15 @@ export function renderShow(show: ShowResult, screenshotPaths: ReadonlyMap<NoteId
     lines.push(`Anchor status: ${authored.anchorStatus}`)
 
     const resolution = authored.resolution
-    lines.push(
-      `Resolution: ${resolution.status}${resolution.status === "open" ? "" : ` at ${resolution.at}`}`,
-    )
-    if (resolution.status === "answered") lines.push(`Reply: ${resolution.reply}`)
+    lines.push(...resolutionLines(resolution))
+    if ("parts" in resolution && resolution.parts !== undefined) {
+      for (const [index, part] of resolution.parts.entries()) {
+        lines.push(
+          `Part ${index + 1}: ${part.text}`,
+          ...resolutionLines(part.resolution).map((line) => `  ${line}`),
+        )
+      }
+    }
 
     if (capture !== null) {
       capturedLines.push(
@@ -120,10 +133,15 @@ export function renderShow(show: ShowResult, screenshotPaths: ReadonlyMap<NoteId
 
   lines.push("", "Resolve notes:")
   for (const { authored } of notes) {
-    lines.push(
-      `${CLI_NAME} done ${authored.id}`,
-      `${CLI_NAME} done ${authored.id} --${CLI_SURFACE.done.flags[0].name} "…"`,
-    )
+    const command = `${CLI_NAME} done ${authored.id}`
+    const resolution = authored.resolution
+    if ("parts" in resolution && resolution.parts !== undefined) {
+      for (const [index, part] of resolution.parts.entries()) {
+        if (part.resolution.status === "open") lines.push(`${command} --part ${index + 1}`)
+      }
+    } else {
+      lines.push(command, `${command} --${CLI_SURFACE.done.flags[0].name} "…"`)
+    }
   }
   return `${lines.join("\n")}\n`
 }

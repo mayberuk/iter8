@@ -64,9 +64,12 @@ function commandHelp(name: string, spec: CliCommandSpec): string {
   const usage = [
     CLI_NAME,
     name,
-    ...spec.positionals.map((positional) =>
-      spec.positionalsOptional ? `[${positional}]` : `<${positional}>`,
-    ),
+    ...spec.positionals.map((positional, index) => {
+      if (spec.positionalsRepeat && index === spec.positionals.length - 1) {
+        return `<${positional}>...`
+      }
+      return spec.positionalsOptional ? `[${positional}]` : `<${positional}>`
+    }),
     ...spec.flags.map((flag) => (flag.required ? flagTerm(flag) : `[${flagTerm(flag)}]`)),
     ...(spec.output === null ? [] : ["[--json]"]),
     ...(spec.trailing === undefined ? [] : [`[-- ${spec.trailing}...]`]),

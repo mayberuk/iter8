@@ -43,6 +43,7 @@ import { createWaiters, type Waiters } from "../../service/waiters"
 import { openStore, readOrCreateMachineId } from "../../store/db"
 import { type CliDeps, commandArgs, controlClientFor } from "../client"
 import { connect } from "./connect"
+import { renderHelp } from "./help"
 import { cliCommands } from "./index"
 
 const databases: Database[] = []
@@ -317,6 +318,7 @@ describe("command surface", () => {
         "attach",
         "rounds",
         "show",
+        "split",
         "done",
         "note",
         "status",
@@ -1534,6 +1536,224 @@ describe("note and done requests", () => {
       reply,
       at: "2026-10-09T18:00:00.000Z",
     })
+  })
+})
+
+describe("split, done with proof, and rounds check", () => {
+  const requests = ["Fix the title.", "Fix the footer.", "Keep the icon."]
+  const at = "2026-10-09T18:00:00.000Z"
+
+  async function sentNote() {
+    const state = await setup()
+    await state.start()
+    const page = await state.openPage()
+    const round = state.send(page.id)
+    const [note] = round.notes
+    if (!note) throw new Error("Expected a note")
+    return { state, round, note }
+  }
+
+  test("a missing local proof exits 3 before connecting", async () => {
+    const state = await setup()
+    state.deps.cwd = state.home
+    await state.run("done", ["N671", "--proof", "missing.png"])
+    expect(state.exits).toEqual([3])
+    expect(state.stderr).toEqual([`Proof file not found: ${join(state.home, "missing.png")}\n`])
+    expect(state.connections).toEqual([])
+    expect(state.requests).toEqual([])
+  })
+
+  test.each(["local file", "HTTPS link", "HTTP link"] as const)(
+    "done forwards the stored form of a %s",
+    async (kind) => {
+      const { state, note } = await sentNote()
+      state.deps.cwd = state.home
+      const filename = "shot.png"
+      const path = join(state.home, filename)
+      if (kind === "local file") await writeFile(path, "proof")
+      const input =
+        kind === "local file"
+          ? filename
+          : kind === "HTTPS link"
+            ? "https://example.com/proof?q=1"
+            : "http://example.com/proof?q=1"
+      const proof = kind === "local file" ? path : input
+      await state.run("done", [note.id, "--proof", input])
+      expect(state.exits).toEqual([0])
+      expect(state.stdout).toEqual([`${note.id} done\n`])
+      expect(state.requests).toEqual([
+        {
+          path: "/done",
+          search: "",
+          body: {
+            note: note.id,
+            reply: null,
+            proof,
+            owner: null,
+            identities: state.deps.ancestry(),
+          },
+        },
+      ])
+    },
+  )
+
+  test("split with only one request exits 64 before connecting", async () => {
+    const state = await setup()
+    await state.run("split", ["N671", "Fix the title."])
+    expect(state.exits).toEqual([64])
+    expect(state.stderr).toEqual(["Split requires at least two requests\n"])
+    expect(state.connections).toEqual([])
+    expect(state.requests).toEqual([])
+  })
+
+  test("split accepts extra positional requests and prints them in order", async () => {
+    const { state, round, note } = await sentNote()
+    await state.run("split", [note.id, ...requests])
+    expect(state.exits).toEqual([0])
+    expect(state.stdout).toEqual([
+      `${note.id}\n1. Fix the title.\n2. Fix the footer.\n3. Keep the icon.\n`,
+    ])
+    expect(state.requests).toEqual([
+      {
+        path: "/split",
+        search: "",
+        body: { note: note.id, requests, owner: null, identities: state.deps.ancestry() },
+      },
+    ])
+    expect(state.inbox.round(round.id)?.notes[0]?.resolution).toEqual({
+      status: "open",
+      parts: [
+        { text: "Fix the title.", resolution: { status: "open" } },
+        { text: "Fix the footer.", resolution: { status: "open" } },
+        { text: "Keep the icon.", resolution: { status: "open" } },
+      ],
+    })
+    expect(renderHelp(["split"], "1.0.0").split("\n")[0]).toBe(
+      "Usage: iter8 split <NOTE> <REQUEST>... [--owner <text>] [--json]",
+    )
+  })
+
+  test.each([
+    [
+      "whole close with open parts",
+      true,
+      [1],
+      "done",
+      [],
+      "is split into 3 parts; close one with --part. Open: 2, 3.",
+    ],
+    [
+      "whole close with all parts closed",
+      true,
+      [1, 2, 3],
+      "done",
+      [],
+      "is split into 3 parts; close one with --part. Open: none.",
+    ],
+    ["part outside the split", true, [], "done", ["--part", "4"], "has no part 4."],
+    ["part on an unsplit note", false, [], "done", ["--part", "1"], "has no part 1."],
+    [
+      "second close of a part",
+      true,
+      [2],
+      "done",
+      ["--part", "2"],
+      `part 2 is already done since ${at}, proof: /tmp/shot.png. Nothing was changed.`,
+    ],
+    [
+      "split of a closed note",
+      false,
+      [0],
+      "split",
+      requests,
+      "is already closed and cannot be split.",
+    ],
+    [
+      "replacement after a part closes",
+      true,
+      [1],
+      "split",
+      requests,
+      "already has a closed part and cannot be split again.",
+    ],
+  ] as const)(
+    "%s exits 4 and leaves the round unchanged",
+    async (_name, split, closes, command, args, message) => {
+      const { state, round, note } = await sentNote()
+      if (split) state.inbox.splitNote(note.id, requests)
+      for (const part of closes) {
+        state.inbox.resolveNote(note.id, null, { part: part || undefined, proof: "/tmp/shot.png" })
+      }
+      const before = state.inbox.round(round.id)
+      await state.run(command, [note.id, ...args])
+      expect(state.exits).toEqual([4])
+      expect(state.stdout).toEqual([])
+      expect(state.stderr).toEqual([`${note.id} ${message}\n`])
+      expect(state.inbox.round(round.id)).toEqual(before)
+    },
+  )
+
+  test("done sends the part number, prints it and returns its resolution", async () => {
+    const { state, round, note } = await sentNote()
+    state.inbox.splitNote(note.id, requests)
+    await state.run("done", [note.id, "--part", "2"])
+    expect(state.exits).toEqual([0])
+    expect(state.stdout).toEqual([`${note.id} part 2 done\n`])
+    expect(state.requests).toEqual([
+      {
+        path: "/done",
+        search: "",
+        body: {
+          note: note.id,
+          part: 2,
+          reply: null,
+          owner: null,
+          identities: state.deps.ancestry(),
+        },
+      },
+    ])
+    expect(state.responses.map(({ path, body }) => ({ path, body: JSON.parse(body) }))).toEqual([
+      {
+        path: "/done",
+        body: { roundId: round.id, noteId: note.id, part: 2, resolution: { status: "done", at } },
+      },
+    ])
+  })
+
+  test.each([false, true])("rounds check prints the four lines (empty: %s)", async (empty) => {
+    const state = await setup()
+    await state.start()
+    const page = await state.openPage()
+    const round = state.sendMany(
+      page.id,
+      [
+        { body: "Fix the title and footer." },
+        { body: "Keep the icon." },
+        { body: `Make the ${"very ".repeat(35)}small label larger. Move the card. Keep the icon.` },
+      ].slice(0, empty ? 2 : 3),
+    )
+    const [first, second] = round.notes
+    if (!first || !second) throw new Error("Expected two notes")
+    state.inbox.splitNote(first.id, requests.slice(0, 2))
+    state.inbox.resolveNote(first.id, null, { part: 1, proof: empty ? "/tmp/shot.png" : undefined })
+    state.inbox.resolveNote(second.id, null, { proof: empty ? "/tmp/shot.png" : undefined })
+    if (empty) {
+      state.inbox.resolveNote(first.id, null, { part: 2, proof: "/tmp/card.png" })
+    } else {
+      const long = round.notes[2]
+      if (!long) throw new Error("Expected a long note")
+      state.inbox.resolveNote(long.id, null, { proof: "/tmp/card.png" })
+    }
+
+    await state.run("rounds", ["--check", round.id])
+    expect(state.exits).toEqual([0])
+    expect(state.stdout).toEqual([
+      empty
+        ? "R1: 0 open, 0 closed without proof, 0 long note never split\n" +
+          "Open: none\nClosed without proof: none\nLong, never split: none\n"
+        : "R1: 1 open, 2 closed without proof, 1 long note never split\n" +
+          "Open: N1 part 2\nClosed without proof: N1 part 1, N2\nLong, never split: N3\n",
+    ])
   })
 })
 

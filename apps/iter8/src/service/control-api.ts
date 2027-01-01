@@ -28,7 +28,9 @@ import {
   Pairing,
   PairingGeneration,
   PairResult,
+  PartText,
   ProcessIdentity,
+  Proof,
   type Round,
   RoundId,
   RoundPointer,
@@ -36,6 +38,7 @@ import {
   ScreenshotRef,
   ServiceStatus,
   ShowResult,
+  SplitResult,
   TranscriptResult,
 } from "@iter8/protocol"
 import { Hono } from "hono"
@@ -44,7 +47,8 @@ import type { AgentNotes } from "../pages/agent-notes"
 import type { PageRecord, Pages } from "../pages/pages"
 import type { Screenshots } from "../pages/screenshots"
 import type { Owners } from "../pairing/owners"
-import type { Inbox } from "../rounds/inbox"
+import { type Inbox, summarizeRound } from "../rounds/inbox"
+import { checkRound } from "../rounds/round-check"
 import type { LiveHub } from "./live"
 import type { Waiters } from "./waiters"
 
@@ -132,8 +136,15 @@ const OpenBody = Caller.extend({
 })
 
 const AttachBody = Caller.extend({ page: PageId })
+const RoundsBody = Caller.extend({ check: RoundId.optional() })
 const ShowBody = Caller.extend({ round: RoundId })
-const DoneBody = Caller.extend({ note: NoteId, reply: z.string().min(1).nullable() })
+const SplitBody = Caller.extend({ note: NoteId, requests: z.array(PartText).min(2) })
+const DoneBody = Caller.extend({
+  note: NoteId,
+  reply: z.string().min(1).nullable(),
+  part: DoneResult.shape.part,
+  proof: Proof.optional(),
+})
 const NoteBody = Caller.extend({
   page: PageId,
   intent: Intent,
@@ -562,10 +573,21 @@ export function createControlApi(deps: ControlApiDeps) {
       if (deps.owners.state(owner).status === "gone") return c.text(`Owner ${owner} is gone`, 409)
       return c.json(PairResult.parse({ pairing: pagePairing(pair(body.page, owner)) }), 200)
     })
-    .post("/rounds", zValidator("json", Caller), (c) => {
+    .post("/rounds", zValidator("json", RoundsBody), (c) => {
       const body = c.req.valid("json")
       const caller = resolveCaller(body)
       if (!caller) return c.text(`Unknown owner ${body.owner}`, 409)
+      if (body.check !== undefined) {
+        const round = deps.inbox.round(body.check)
+        if (!round) return c.text(`Unknown round ${body.check}`, 404)
+        if (caller.owner && round.owner !== caller.owner) {
+          return c.text(`Round ${round.id} belongs to another owner`, 409)
+        }
+        return c.json(
+          RoundsResult.parse({ rounds: [summarizeRound(round)], check: checkRound(round) }),
+          200,
+        )
+      }
       const filter = caller.owner ? { ownerId: caller.owner } : {}
       return c.json(RoundsResult.parse({ rounds: deps.inbox.summaries(filter) }), 200)
     })
@@ -605,6 +627,28 @@ export function createControlApi(deps: ControlApiDeps) {
       if (!png) return c.text(`Unknown screenshot ${ref}`, 404)
       return c.body(new Uint8Array(png), 200, { "content-type": "image/png" })
     })
+    .post("/split", zValidator("json", SplitBody), (c) => {
+      const body = c.req.valid("json")
+      const caller = resolveCaller(body)
+      if (!caller) return c.text(`Unknown owner ${body.owner}`, 409)
+      const round = roundOfNote(body.note)
+      if (!round) return c.text(`Unknown note ${body.note}`, 404)
+      if (caller.owner && round.owner !== caller.owner) {
+        return c.text(`Note ${body.note} belongs to another owner's round`, 409)
+      }
+      try {
+        const split = deps.inbox.splitNote(body.note, body.requests)
+        if (!split) return c.text(`Unknown note ${body.note}`, 404)
+        pushRound(split.round)
+        return c.json(
+          SplitResult.parse({ roundId: split.round.id, noteId: body.note, parts: split.parts }),
+          200,
+        )
+      } catch (error) {
+        if (error instanceof Error && error.cause === "refused") return c.text(error.message, 409)
+        throw error
+      }
+    })
     .post("/done", zValidator("json", DoneBody), (c) => {
       const body = c.req.valid("json")
       const caller = resolveCaller(body)
@@ -614,17 +658,24 @@ export function createControlApi(deps: ControlApiDeps) {
       if (caller.owner && round.owner !== caller.owner) {
         return c.text(`Note ${body.note} belongs to another owner's round`, 409)
       }
-      const resolved = deps.inbox.resolveNote(body.note, body.reply)
-      if (!resolved) return c.text(`Unknown note ${body.note}`, 404)
-      pushRound(resolved.round)
-      return c.json(
-        DoneResult.parse({
-          roundId: resolved.round.id,
-          noteId: body.note,
-          resolution: resolved.resolution,
-        }),
-        200,
-      )
+      try {
+        const { part, proof } = body
+        const resolved = deps.inbox.resolveNote(body.note, body.reply, { part, proof })
+        if (!resolved) return c.text(`Unknown note ${body.note}`, 404)
+        pushRound(resolved.round)
+        return c.json(
+          DoneResult.parse({
+            roundId: resolved.round.id,
+            noteId: body.note,
+            part,
+            resolution: resolved.resolution,
+          }),
+          200,
+        )
+      } catch (error) {
+        if (error instanceof Error && error.cause === "refused") return c.text(error.message, 409)
+        throw error
+      }
     })
     .post("/note", zValidator("json", NoteBody), (c) => {
       const body = c.req.valid("json")

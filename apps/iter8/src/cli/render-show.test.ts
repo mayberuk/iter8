@@ -200,18 +200,50 @@ test("renders a region and a done resolution without requiring element selectors
     viewport: { width: 800, height: 600, devicePixelRatio: 1 },
   }
   note.authored.anchorStatus = "unanchored"
-  note.authored.resolution = { status: "done", at: "2026-10-09T12:01:00.000Z" }
+  note.authored.resolution = {
+    status: "done",
+    at: "2026-10-09T12:01:00.000Z",
+    proof: "https://example.com/proof",
+  }
   note.untrustedCapture = null
   const output = renderShow(show, new Map())
   expect(output).toContain(
     "Target: region at (12, 24), 200 × 100 CSS px\nTarget viewport: 800 × 600, device pixel ratio 1",
   )
   expect(output).toContain(
-    "Anchor status: unanchored\nResolution: done at 2026-10-09T12:01:00.000Z",
+    "Anchor status: unanchored\nResolution: done at 2026-10-09T12:01:00.000Z\nProof: https://example.com/proof",
   )
   expect(output).not.toContain("Selector hops:")
   expect(output).not.toContain("Captured page data")
   expect(splitFences(output).blocks).toEqual([])
+})
+
+test("renders split requests with their resolutions and offers commands for the open parts", () => {
+  const show = example()
+  const [note] = show.notes
+  if (!note) throw new Error("Expected a note")
+  note.untrustedCapture = null
+  note.authored.resolution = {
+    status: "open",
+    parts: [
+      {
+        text: "Fix the title.",
+        resolution: {
+          status: "answered",
+          at: "2026-10-09T12:01:00.000Z",
+          reply: "It wraps.",
+          proof: "/tmp/shot.png",
+        },
+      },
+      { text: "Fix the footer.", resolution: { status: "open" } },
+    ],
+  }
+  const output = renderShow(show, new Map())
+  expect(output).toContain(
+    "Part 1: Fix the title.\n  Resolution: answered at 2026-10-09T12:01:00.000Z\n" +
+      "  Reply: It wraps.\n  Proof: /tmp/shot.png\nPart 2: Fix the footer.\n  Resolution: open\n",
+  )
+  expect(output.split("Resolve notes:\n")[1]).toBe("iter8 done N3 --part 2\n")
 })
 
 test("renders a note about iter8 with its part, source and a line saying it is not about the page", () => {
