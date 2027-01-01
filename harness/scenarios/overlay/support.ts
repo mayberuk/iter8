@@ -49,6 +49,16 @@ export async function withSourceBundle(
   return scratch
 }
 
+/** The box of `part` once `sliding`, itself or an ancestor, has finished its entrance; `boundingBox` alone answers mid-slide. */
+export async function restingBox(part: Locator, sliding: Locator = part) {
+  await sliding.evaluate(async (el) => {
+    await Promise.all(el.getAnimations().map((animation) => animation.finished))
+  })
+  const box = await part.boundingBox()
+  if (!box) throw new Error("the part has no box")
+  return box
+}
+
 export async function openOverlay(opts: {
   overlayDir: string
   folder: string
