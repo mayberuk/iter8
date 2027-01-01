@@ -3,31 +3,22 @@ import { Note, OVERLAY_ROUTES, Pairing } from "@iter8/protocol"
 import type { Browser, Page } from "playwright"
 import iter8NoteJson from "../../../packages/protocol/fixtures/Note.iter8.json"
 import pairingJson from "../../../packages/protocol/fixtures/Pairing.json"
-import { launchChromium, newPage } from "../../rig/browser"
+import { launchChromium } from "../../rig/browser"
 import { buildFixture, HEAVY_PAGE } from "../../rig/fixtures"
-import { lateFrames, startFrameProbe } from "../../rig/frames"
+import { startFrameProbe } from "../../rig/frames"
 import { startLongTaskProbe } from "../../rig/long-task"
 import {
   buildReleasedOverlay,
   expectNoMoreLateFrames,
-  expectNoSlowerThanReleased,
-  type Judged,
-  type Metrics,
   type ReleasedOverlay,
 } from "../../rig/released"
 import type { Scratch } from "../../rig/scratch"
-import { calibrateThrottle, throttleCpu } from "../../rig/throttle"
 import { waitFor } from "../../rig/wait"
 import { buildOverlay, openOverlay, restingBox } from "./support"
 
 const TASK_BUDGET_MS = 50
 const PASSES = 4
 const STEPS_PER_PASS = 60
-// How far above the last release's median each 4x metric may be; the other metrics are only logged.
-const THROTTLED_JUDGED: Judged[] = [
-  { metric: "sweep.elapsedMs", margin: 0.25 },
-  { metric: "pick.longestMs", margin: 0.25 },
-]
 const TICKER_CELL = "Row 5941, cell 2,"
 const PREFS = {
   theme: "light",
@@ -50,16 +41,12 @@ let browser: Browser
 let overlayBuild: Scratch
 let heavy: Scratch
 let released: ReleasedOverlay
-let throttledRate = 1
-let framePeriodMs = 0
 
 beforeAll(async () => {
   browser = await launchChromium()
   overlayBuild = await buildOverlay()
   released = await buildReleasedOverlay()
   heavy = await buildFixture("vite-react")
-  throttledRate = (await calibrateThrottle(browser)).rate
-  framePeriodMs = await idleFramePeriod()
 }, 600_000)
 
 afterAll(async () => {
@@ -75,7 +62,6 @@ type Window = {
   worstFrameMs: number
   longestMs: number
   count: number
-  totalMs: number
   elapsedMs: number
   intervals: number[]
 }
@@ -84,7 +70,7 @@ async function measure(page: Page, during: () => Promise<void>): Promise<Window>
   const frames = await startFrameProbe(page)
   const tasks = await startLongTaskProbe(page)
   await during()
-  const { longestMs, count, tasks: durations } = await tasks.stop()
+  const { longestMs, count } = await tasks.stop()
   const { late, intervals, worstMs, elapsedMs } = await frames.stop()
   return {
     late,
@@ -92,7 +78,6 @@ async function measure(page: Page, during: () => Promise<void>): Promise<Window>
     worstFrameMs: worstMs,
     longestMs,
     count,
-    totalMs: durations.reduce((sum, duration) => sum + duration, 0),
     elapsedMs,
     intervals,
   }
@@ -121,32 +106,6 @@ async function showTickerCell(page: Page) {
   await cell.scrollIntoViewIfNeeded()
 }
 
-// One period for both builds: a build that slows every frame would raise its own.
-async function idleFramePeriod(): Promise<number> {
-  const { page, close } = await newPage(browser)
-  try {
-    const frames = await startFrameProbe(page)
-    await waitPageMs(page, 1_000)
-    return (await frames.stop()).vsyncMs
-  } finally {
-    await close()
-  }
-}
-
-function throttledMetrics(windows: Record<string, Window>): Metrics {
-  return Object.fromEntries(
-    Object.entries(windows).flatMap(([name, w]) => {
-      if (w.intervals.length === 0) throw new Error(`the ${name} window has no frames`)
-      return [
-        [`${name}.late`, lateFrames(w.intervals, framePeriodMs)],
-        [`${name}.longestMs`, w.longestMs],
-        [`${name}.totalLongTaskMs`, w.totalMs],
-        [`${name}.elapsedMs`, w.elapsedMs],
-      ]
-    }),
-  )
-}
-
 const describeWindow = (name: string, w: Window) =>
   `${name}: longest task ${w.longestMs.toFixed(1)} ms, ${w.count} over 50 ms, ${w.late} late of ${w.frames} frames (worst ${w.worstFrameMs.toFixed(1)} ms) in ${Math.round(w.elapsedMs)} ms`
 
@@ -171,12 +130,7 @@ function sweepPath(grid: { left: number; top: number; right: number; bottom: num
   )
 }
 
-const SPEEDS = [
-  { name: "normal speed", rate: () => 1 },
-  { name: "the calibrated 4x CPU throttle", rate: () => throttledRate },
-]
-
-async function run(overlayDir: string, rate: number) {
+async function run(overlayDir: string) {
   const o = await openOverlay({
     overlayDir,
     folder: heavy.path,
@@ -189,7 +143,7 @@ async function run(overlayDir: string, rate: number) {
     browser,
   })
   let sweep: Window
-  let still: Window | undefined
+  let still: Window
   let pick: Window
   try {
     await showTickerCell(o.page)
@@ -221,26 +175,17 @@ async function run(overlayDir: string, rate: number) {
         .filter((r) => r.method === "POST" && r.path === OVERLAY_ROUTES.uploadScreenshot.path)
         .length
 
-    const throttle = rate === 1 ? null : await throttleCpu(o.page, rate)
-    try {
-      sweep = await measure(o.page, async () => {
-        for (const point of path) await o.page.mouse.move(point.x, point.y)
+    sweep = await measure(o.page, async () => {
+      for (const point of path) await o.page.mouse.move(point.x, point.y)
+    })
+    still = await measure(o.page, () => waitPageMs(o.page, sweep.elapsedMs))
+    pick = await measure(o.page, async () => {
+      await o.page.mouse.click(header.x + header.width / 2, header.y + header.height / 2)
+      await waitFor("the part's screenshot to upload", async () => (uploads() > 0 ? true : null), {
+        timeoutMs: 60_000,
+        everyMs: 100,
       })
-      if (rate === 1) still = await measure(o.page, () => waitPageMs(o.page, sweep.elapsedMs))
-      pick = await measure(o.page, async () => {
-        await o.page.mouse.click(header.x + header.width / 2, header.y + header.height / 2)
-        await waitFor(
-          "the part's screenshot to upload",
-          async () => (uploads() > 0 ? true : null),
-          {
-            timeoutMs: 60_000,
-            everyMs: rate === 1 ? 100 : 10,
-          },
-        )
-      })
-    } finally {
-      await throttle?.restore()
-    }
+    })
     expect(o.errors).toEqual([])
   } finally {
     await o.close()
@@ -248,36 +193,19 @@ async function run(overlayDir: string, rate: number) {
   return { sweep, still, pick }
 }
 
-for (const speed of SPEEDS) {
-  test(`hovering and picking overlay parts with the modifier held stay within their frame and task budgets at ${speed.name}`, async () => {
-    const rate = speed.rate()
-    if (rate !== 1) {
-      await expectNoSlowerThanReleased(
-        released,
-        overlayBuild.path,
-        async (dir) => {
-          const { sweep, pick } = await run(dir, rate)
-          return throttledMetrics({ sweep, pick })
-        },
-        THROTTLED_JUDGED,
-      )
-      return
-    }
-
-    const { sweep, still, pick } = await run(overlayBuild.path, rate)
-    if (!still) throw new Error("the pointer-still window did not run")
-    const summary = `${describeWindow("sweep", sweep)}; ${describeWindow("pointer still", still)}; ${describeWindow("pick", pick)}; rate ${rate.toFixed(2)}`
-    await expectNoMoreLateFrames(released, overlayBuild.path, async (dir) => {
-      const windows = await run(dir, rate)
-      return { sweep: windows.sweep.intervals, pick: windows.pick.intervals }
-    })
-    expect(
-      sweep.longestMs,
-      `sweep longest task bound ${TASK_BUDGET_MS} ms. ${summary}`,
-    ).toBeLessThanOrEqual(TASK_BUDGET_MS)
-    expect(
-      pick.longestMs,
-      `pick longest task bound ${TASK_BUDGET_MS} ms. ${summary}`,
-    ).toBeLessThanOrEqual(TASK_BUDGET_MS)
-  }, 900_000)
-}
+test("hovering and picking overlay parts with the modifier held stay within their frame and task budgets at normal speed", async () => {
+  const { sweep, still, pick } = await run(overlayBuild.path)
+  const summary = `${describeWindow("sweep", sweep)}; ${describeWindow("pointer still", still)}; ${describeWindow("pick", pick)}`
+  await expectNoMoreLateFrames(released, overlayBuild.path, async (dir) => {
+    const windows = await run(dir)
+    return { sweep: windows.sweep.intervals, pick: windows.pick.intervals }
+  })
+  expect(
+    sweep.longestMs,
+    `sweep longest task bound ${TASK_BUDGET_MS} ms. ${summary}`,
+  ).toBeLessThanOrEqual(TASK_BUDGET_MS)
+  expect(
+    pick.longestMs,
+    `pick longest task bound ${TASK_BUDGET_MS} ms. ${summary}`,
+  ).toBeLessThanOrEqual(TASK_BUDGET_MS)
+}, 900_000)

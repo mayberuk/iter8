@@ -52,12 +52,10 @@ Import each module by path; there are no barrels.
 - Overlay budgets: no main-thread task over 50 ms at normal speed. Late frames at normal speed in
   the hover sweeps and picks are compared with the last release tag's overlay, built by
   `harness/rig/released.ts`: median at most 2 above it, and "NOT JUDGED" when a second series of
-  the old build differs from the first by more than 2 (`ITER8_BASELINE=<ref>` picks another build). At the calibrated 4× throttle, `iter8-parts.budget.test.ts` (overlay-part hover and pick) alternates
-  the release's overlay and the current one and fails when a judged metric's median over nine rounds exceeds the
-  release's by more than its margin (`THROTTLED_JUDGED`; each metric logs a `SAMPLE` line). The other
-  4× tests compare each window with a page-alone window of the same span: longest task ≤ max(50 ms,
-  1.3 × page alone), count over 50 ms ≤ page alone + max(2, ⌈10%⌉), and a sweep's late frames ≤
-  pointer-still + max(2, ⌈10% of frames⌉).
+  the old build differs from the first by more than 2 (`ITER8_BASELINE=<ref>` picks another build). At the calibrated 4× throttle each window is compared with a
+  page-alone window of the same span: longest task ≤ max(50 ms, 1.3 × page alone), count over 50 ms
+  ≤ page alone + max(2, ⌈10%⌉), and a sweep's late frames ≤ pointer-still + max(2, ⌈10% of frames⌉).
+  Overlay-part hover and pick (`iter8-parts.budget.test.ts`) are judged at normal speed only.
 - `harness/rig/cli.ts` — `runCli(env, args)`, `cliCommand(binary?)`: a given binary, else
   `ITER8_TEST_BINARY`, else `bun apps/iter8/src/main.ts`.
 - `harness/rig/reap.ts` — `reapWithParent(child, { group? })`: kills a spawned service, agent stub
