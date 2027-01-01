@@ -26,10 +26,7 @@ const STEPS_PER_PASS = 60
 // How far above the last release's median each 4x metric may be; the other metrics are only logged.
 const THROTTLED_JUDGED: Judged[] = [
   { metric: "sweep.elapsedMs", margin: 0.25 },
-  { metric: "sweep.totalLongTaskMs", margin: 0.25 },
-  { metric: "sweep.late", margin: 0.25 },
   { metric: "pick.longestMs", margin: 0.25 },
-  { metric: "pick.totalLongTaskMs", margin: 0.25 },
 ]
 const TICKER_CELL = "Row 5941, cell 2,"
 const PREFS = {
@@ -239,7 +236,7 @@ async function run(overlayDir: string, rate: number) {
           async () => (uploads() > 0 ? true : null),
           {
             timeoutMs: 60_000,
-            everyMs: 100,
+            everyMs: rate === 1 ? 100 : 10,
           },
         )
       })

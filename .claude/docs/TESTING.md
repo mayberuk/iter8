@@ -52,7 +52,7 @@ Import each module by path; there are no barrels.
   the hover sweeps and picks are compared with the last release tag's overlay, built by
   `harness/rig/released.ts`: median at most 2 above it, and "NOT JUDGED" when a second series of
   the old build differs from the first by more than 2 (`ITER8_BASELINE=<ref>` picks another build). At the calibrated 4× throttle, `iter8-parts.budget.test.ts` (overlay-part hover and pick) alternates
-  the release's overlay and the current one and fails when a judged metric's median exceeds the
+  the release's overlay and the current one and fails when a judged metric's median over nine rounds exceeds the
   release's by more than its margin (`THROTTLED_JUDGED`; each metric logs a `SAMPLE` line). The other
   4× tests compare each window with a page-alone window of the same span: longest task ≤ max(50 ms,
   1.3 × page alone), count over 50 ms ≤ page alone + max(2, ⌈10%⌉), and a sweep's late frames ≤

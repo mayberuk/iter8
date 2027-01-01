@@ -9,7 +9,7 @@ const ROUNDS = 6
 // Also the most the two old-build series may differ.
 const LATE_MARGIN = 2
 // One throttled run swings by more than 2× on an unchanged build, so each build is judged by its median.
-const THROTTLED_ROUNDS = 5
+const THROTTLED_ROUNDS = 9
 
 async function run(cmd: string[], cwd: string): Promise<string> {
   const child = Bun.spawn(cmd, { cwd, stdout: "pipe", stderr: "pipe" })
@@ -172,8 +172,10 @@ export async function expectNoSlowerThanReleased(
 ): Promise<void> {
   const old = { name: released.ref, dir: released.overlayDir, runs: [] as Metrics[] }
   const current = { name: "current", dir: currentDir, runs: [] as Metrics[] }
+  const loads: number[] = []
   for (let round = 0; round < THROTTLED_ROUNDS; round++) {
     for (const build of round % 2 ? [current, old] : [old, current]) {
+      loads.push(loadavg()[0] ?? 0)
       try {
         build.runs.push(await measure(build.dir))
       } catch (cause) {
@@ -182,6 +184,7 @@ export async function expectNoSlowerThanReleased(
     }
   }
 
+  console.info(`1-minute load ${Math.min(...loads).toFixed(0)}-${Math.max(...loads).toFixed(0)}`)
   const values = (runs: Metrics[], metric: string) =>
     runs.map((run) => run[metric]?.toFixed(1)).join(",")
   const lines = Object.keys(old.runs[0] ?? {}).map(
