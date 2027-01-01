@@ -8,10 +8,16 @@ For earlier history, see the git tags.
 
 ## [Unreleased]
 
+### Added
+
+- A note with several requests can be split into parts, and a note or part can be closed with proof, a link or a file path, that the page shows.
+- `iter8 rounds --check <ROUND>` lists the open requests, the requests closed without proof and the long notes that were never split.
+
 ### Changed
 
 - A page whose session has ended still takes notes. Send keeps the round, and the page says "Saved, not delivered yet. This session gets it if it runs again, or attach the page to another." The round is delivered, with any others in the order they were sent, when the session is resumed in a new process or the page is attached to a session. Before, Send was refused until the page was attached to a live session.
 - After Send, the page says "queued · waking" the session, and "delivered" only once the session has been told of the round. Before, it said "delivered" as soon as the round was stored.
+- A closed note can no longer be closed again with another reply. Before, the second closing replaced the first.
 
 ## [0.5.3] - 2026-12-27
 

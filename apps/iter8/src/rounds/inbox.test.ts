@@ -7,11 +7,13 @@ import {
   DraftBody,
   IdempotencyKey,
   NoteId,
+  type NotePart,
   OwnerId,
   PageId,
   Pairing,
   PairingGeneration,
   type PairingState,
+  type Round,
   RoundId,
   type SendRequest,
 } from "@iter8/protocol"
@@ -841,35 +843,170 @@ describe("announce, claim and resolve", () => {
     })
   })
 
-  test("a resolution is stamped with the clock's time and can be replaced by a later one", () => {
+  test("a second closing keeps the first status, reply, time and proof", () => {
     const { inbox, clock } = setup()
     const round = sentRound(inbox)
     const [note] = round.notes
     if (!note) throw new Error("round has notes")
+    const proof = "/tmp/shot.png"
+    const first = { status: "answered", reply: "It wraps.", at: iso(5), proof } as const
 
     clock.set(at(5))
-    expect(inbox.resolveNote(note.id, null)?.resolution).toEqual({ status: "done", at: iso(5) })
+    expect(inbox.resolveNote(note.id, first.reply, { proof })?.resolution).toEqual(first)
+    clock.set(at(6))
+    expect(() => inbox.resolveNote(note.id, null, { proof: "/tmp/other.png" })).toThrow(
+      new Error(
+        `${note.id} is already answered since ${iso(5)}, proof: /tmp/shot.png. Nothing was changed.`,
+        {
+          cause: "refused",
+        },
+      ),
+    )
+    expect(inbox.round(round.id)?.notes[0]?.resolution).toEqual(first)
+  })
+
+  test.each([
+    ["whole note", undefined],
+    ["part", 1],
+  ] as const)("proof alone fills in a missing proof on a closed %s", (_label, part) => {
+    const { inbox, clock } = setup()
+    const round = sentRound(inbox)
+    const [note] = round.notes
+    if (!note) throw new Error("Expected a note")
+    if (part !== undefined) inbox.splitNote(note.id, ["Fix the title.", "Fix the footer."])
+    clock.set(at(5))
+    inbox.resolveNote(note.id, "It wraps.", { part })
+    if (part !== undefined) {
+      clock.set(at(6))
+      inbox.resolveNote(note.id, null, { part: 2, proof: "/tmp/footer.png" })
+    }
+    clock.set(at(7))
+    const expected = {
+      status: "answered",
+      reply: "It wraps.",
+      at: iso(5),
+      proof: "/tmp/shot.png",
+    } as const
+    expect(inbox.resolveNote(note.id, null, { part, proof: "/tmp/shot.png" })?.resolution).toEqual(
+      expected,
+    )
+    expect(inbox.round(round.id)?.notes[0]?.resolution).toEqual(
+      part === undefined
+        ? expected
+        : {
+            status: "done",
+            at: iso(6),
+            parts: [
+              { text: "Fix the title.", resolution: expected },
+              {
+                text: "Fix the footer.",
+                resolution: { status: "done", at: iso(6), proof: "/tmp/footer.png" },
+              },
+            ],
+          },
+    )
+  })
+
+  test("proof with a reply is refused on a closed note with no proof", () => {
+    const { inbox, clock } = setup()
+    const round = sentRound(inbox)
+    const [note] = round.notes
+    if (!note) throw new Error("Expected a note")
+    clock.set(at(5))
+    inbox.resolveNote(note.id, null)
+    clock.set(at(6))
+    expect(() => inbox.resolveNote(note.id, "It wraps.", { proof: "/tmp/shot.png" })).toThrow(
+      new Error(`${note.id} is already done since ${iso(5)}, no proof. Nothing was changed.`, {
+        cause: "refused",
+      }),
+    )
+    expect(() => inbox.resolveNote(note.id, null)).toThrow(
+      `${note.id} is already done since ${iso(5)}, no proof. Nothing was changed.`,
+    )
+    expect(inbox.round(round.id)?.notes[0]?.resolution).toEqual({ status: "done", at: iso(5) })
+  })
+
+  test("splitting again replaces all open parts and preserves the note id", () => {
+    const { inbox } = setup()
+    const round = sentRound(inbox)
+    const [note, other] = round.notes
+    if (!note || !other) throw new Error("Expected two notes")
+    inbox.splitNote(note.id, ["Fix the title.", "Fix the footer."])
+    const parts: NotePart[] = [
+      { text: "Align the label.", resolution: { status: "open" } },
+      { text: "Widen the card.", resolution: { status: "open" } },
+      { text: "Keep the icon.", resolution: { status: "open" } },
+    ]
+    const expected: Round = {
+      ...round,
+      notes: [{ ...note, resolution: { status: "open", parts } }, other],
+    }
+    expect(
+      inbox.splitNote(note.id, ["Align the label.", "Widen the card.", "Keep the icon."]),
+    ).toEqual({
+      round: expected,
+      parts,
+    })
+    expect(inbox.round(round.id)).toEqual(expected)
+  })
+
+  test("the last part closes the note and all parts retain their own resolutions", () => {
+    const { inbox, clock } = setup()
+    const round = sentRound(inbox)
+    const [note, other] = round.notes
+    if (!note || !other) throw new Error("Expected two notes")
+    inbox.splitNote(note.id, ["Fix the title.", "Fix the footer."])
+    clock.set(at(5))
+    const footer = { status: "done", at: iso(5), proof: "/tmp/footer.png" } as const
+    expect(inbox.resolveNote(note.id, null, { part: 2, proof: footer.proof })?.resolution).toEqual(
+      footer,
+    )
+    expect(inbox.round(round.id)?.notes[0]?.resolution).toEqual({
+      status: "open",
+      parts: [
+        { text: "Fix the title.", resolution: { status: "open" } },
+        { text: "Fix the footer.", resolution: footer },
+      ],
+    })
 
     clock.set(at(6))
-    expect(inbox.resolveNote(note.id, "Actually, it wraps.")?.resolution).toEqual({
+    const title = {
       status: "answered",
-      reply: "Actually, it wraps.",
       at: iso(6),
-    })
+      reply: "It wraps.",
+      proof: "/tmp/title.png",
+    } as const
+    expect(
+      inbox.resolveNote(note.id, title.reply, { part: 1, proof: title.proof })?.resolution,
+    ).toEqual(title)
     expect(inbox.round(round.id)?.notes[0]?.resolution).toEqual({
-      status: "answered",
-      reply: "Actually, it wraps.",
+      status: "done",
       at: iso(6),
+      parts: [
+        { text: "Fix the title.", resolution: title },
+        { text: "Fix the footer.", resolution: footer },
+      ],
     })
 
+    inbox.splitNote(other.id, ["Align the label.", "Widen the card."])
     clock.set(at(7))
-    expect(inbox.resolveNote(note.id, "Second answer")?.resolution).toEqual({
-      status: "answered",
-      reply: "Second answer",
-      at: iso(7),
-    })
+    inbox.resolveNote(other.id, null, { part: 1 })
     clock.set(at(8))
-    expect(inbox.resolveNote(note.id, null)?.resolution).toEqual({ status: "done", at: iso(8) })
+    expect(() => inbox.resolveNote(other.id, null, { part: 1 })).toThrow(
+      new Error(
+        `${other.id} part 1 is already done since ${iso(7)}, no proof. Nothing was changed.`,
+        {
+          cause: "refused",
+        },
+      ),
+    )
+    expect(inbox.round(round.id)?.notes[1]?.resolution).toEqual({
+      status: "open",
+      parts: [
+        { text: "Align the label.", resolution: { status: "done", at: iso(7) } },
+        { text: "Widen the card.", resolution: { status: "open" } },
+      ],
+    })
   })
 
   test("summaries count only closed notes, so open notes add to neither count", () => {
@@ -937,6 +1074,30 @@ describe("announce, claim and resolve", () => {
         answeredCount: 1,
       },
     ])
+  })
+
+  test.each(["draft", "unknown"] as const)("splitting a note that is %s finds nothing", (kind) => {
+    const { inbox } = setup()
+    const draft = inbox.createDraft(larkspur, draftBody("Draft"))
+    const noteId = kind === "draft" ? draft.id : NoteId.parse("N99")
+    expect(inbox.splitNote(noteId, ["Fix the title.", "Fix the footer."])).toBeNull()
+    expect(inbox.drafts(larkspur)).toEqual([draft])
+  })
+
+  test("reads the resolution written by iter8 0.5.3 unchanged", () => {
+    const { db, inbox } = setup()
+    const round = sentRound(inbox)
+    const [note, other] = round.notes
+    if (!note || !other) throw new Error("Expected two notes")
+    const resolution = { status: "answered", at: iso(5), reply: "It wraps." } as const
+    db.query("UPDATE notes SET resolution_json = ? WHERE id = ?").run(
+      JSON.stringify(resolution),
+      note.id,
+    )
+    expect(inbox.round(round.id)).toEqual({
+      ...round,
+      notes: [{ ...note, resolution }, other],
+    })
   })
 
   test("resolving a draft or an unknown note finds nothing", () => {

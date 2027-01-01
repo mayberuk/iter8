@@ -3,6 +3,7 @@ import {
   Intent,
   type LiveSession,
   type Note,
+  type Proof,
   type Round,
   type ScreenshotRef,
 } from "@iter8/protocol"
@@ -490,6 +491,21 @@ function Compare({ note, before }: { note: Note; before: ScreenshotRef }) {
   )
 }
 
+function ProofLine({ proof }: { proof: Proof }) {
+  return (
+    <div class="proof">
+      Proof:{" "}
+      {/^https?:\/\//.test(proof) ? (
+        <a href={proof} target="_blank" rel="noopener noreferrer">
+          {proof}
+        </a>
+      ) : (
+        <span class="path">{proof}</span>
+      )}
+    </div>
+  )
+}
+
 function HistoryNote(props: { round: Round; note: Note; index: number; agentName: string }) {
   const { round, note, index, agentName } = props
   const [comparing, setComparing] = useState(false)
@@ -530,6 +546,33 @@ function HistoryNote(props: { round: Round; note: Note; index: number; agentName
           <StateChip state={state} />
         </div>
         <p class="q">{note.body}</p>
+        {resolution.status !== "answered" && resolution.parts ? (
+          <div class="parts-of">
+            <div class="plabel" id={`parts-${round.id}-${note.id}`}>
+              Parts
+            </div>
+            <ol class="parts" aria-labelledby={`parts-${round.id}-${note.id}`}>
+              {resolution.parts.map((item, i) => (
+                // biome-ignore lint/suspicious/noArrayIndexKey: a part's number is its identity
+                <li key={i}>
+                  <span class="pn">{i + 1}</span>
+                  <span class="pt">{item.text}</span>
+                  <StateChip
+                    state={item.resolution.status === "open" ? state : item.resolution.status}
+                  />
+                  {item.resolution.status === "answered" ? (
+                    <section class="pr" aria-label={`Reply from ${agentName}`}>
+                      <p>{item.resolution.reply}</p>
+                    </section>
+                  ) : null}
+                  {item.resolution.status !== "open" && item.resolution.proof ? (
+                    <ProofLine proof={item.resolution.proof} />
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+          </div>
+        ) : null}
         {resolution.status === "answered" ? (
           <section class="reply claude" aria-label={`Reply from ${agentName}`}>
             <Avatar agent="claude" size={20} />
@@ -541,6 +584,9 @@ function HistoryNote(props: { round: Round; note: Note; index: number; agentName
               <p>{resolution.reply}</p>
             </div>
           </section>
+        ) : null}
+        {resolution.status !== "open" && resolution.proof ? (
+          <ProofLine proof={resolution.proof} />
         ) : null}
         <div class="prov">
           <span class="cmp">

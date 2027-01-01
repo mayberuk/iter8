@@ -68,7 +68,7 @@ function parseCommand(name: SurfaceName, rawArgs: string[]) {
   })
   const given = parsed.positionals.length
   if (
-    given > spec.positionals.length ||
+    (given > spec.positionals.length && !spec.positionalsRepeat) ||
     (given < spec.positionals.length && !spec.positionalsOptional)
   ) {
     throw new Error(`Expected ${spec.positionals.join(" ") || "no positional arguments"}`)

@@ -759,6 +759,65 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.sheet .hn .proof {
+  margin-top: 4px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--mute);
+  overflow-wrap: anywhere;
+}
+.sheet .hn .proof a {
+  color: var(--cobalt-t);
+}
+.sheet .hn .proof .path {
+  font: 400 11px var(--mono);
+}
+.sheet .hn .parts-of {
+  margin-top: 8px;
+}
+.sheet .hn .plabel {
+  font-size: 11px;
+  color: var(--mute);
+}
+.sheet .hn .parts {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.sheet .hn .parts li {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  column-gap: 8px;
+  align-items: start;
+  padding-top: 4px;
+  font-size: 13px;
+  line-height: 22px;
+  color: var(--ink-2);
+}
+.sheet .hn .parts .pn {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--mute);
+}
+.sheet .hn .parts .pt {
+  overflow-wrap: anywhere;
+}
+.sheet .hn .parts .pr,
+.sheet .hn .parts .proof {
+  grid-column: 2 / -1;
+}
+.sheet .hn .parts .pr {
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--claude-tint);
+  border: 1px solid var(--claude-tint-line);
+  line-height: 1.5;
+}
+.sheet .hn .parts .pr p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .sheet .hn .row2 {
   display: flex;
   gap: 6px;

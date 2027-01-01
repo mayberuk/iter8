@@ -21,16 +21,38 @@ export const NoteAuthor = z.discriminatedUnion("kind", [
 ])
 export type NoteAuthor = z.infer<typeof NoteAuthor>
 
-const Done = z.object({ status: z.literal("done"), at: z.iso.datetime() })
+export const Proof = z
+  .string()
+  .max(2000)
+  .regex(/^(https?:\/\/\S+|\/.+)$/)
+export type Proof = z.infer<typeof Proof>
+
+export const PartText = z
+  .string()
+  .max(500)
+  .regex(/^[^\r\n]*\S[^\r\n]*$/)
+export type PartText = z.infer<typeof PartText>
+
+const Open = z.object({ status: z.literal("open") })
+const Done = z.object({ status: z.literal("done"), at: z.iso.datetime(), proof: Proof.optional() })
 const Answered = z.object({
   status: z.literal("answered"),
   reply: z.string().min(1),
   at: z.iso.datetime(),
+  proof: Proof.optional(),
 })
 
+export const NotePart = z.object({
+  text: PartText,
+  resolution: z.discriminatedUnion("status", [Open, Done, Answered]),
+})
+export type NotePart = z.infer<typeof NotePart>
+
+const parts = z.array(NotePart).min(2).optional()
+
 export const NoteResolution = z.discriminatedUnion("status", [
-  z.object({ status: z.literal("open") }),
-  Done,
+  Open.extend({ parts }),
+  Done.extend({ parts }),
   Answered,
 ])
 export type NoteResolution = z.infer<typeof NoteResolution>

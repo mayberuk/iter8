@@ -6,6 +6,8 @@ import {
   type DraftUpdate,
   Note,
   type NoteId,
+  type NotePart,
+  NoteResolution,
   type OwnerId,
   type PageId,
   type Pairing,
@@ -48,9 +50,11 @@ export type Inbox = {
   announce(ownerId: OwnerId, label: string, roundIds: RoundId[]): void
   /** Null only for an unknown round; a round that cannot be claimed comes back unchanged. */
   claim(roundId: RoundId): Round | null
+  splitNote(noteId: NoteId, texts: string[]): { round: Round; parts: NotePart[] } | null
   resolveNote(
     noteId: NoteId,
     reply: string | null,
+    options?: ResolutionOptions,
   ): { round: Round; resolution: ClosedResolution } | null
   round(roundId: RoundId): Round | null
   summaries(filter: { ownerId?: OwnerId; pageId?: PageId }): RoundSummary[]
@@ -96,6 +100,50 @@ function noteFromRow(row: NoteRow): Note {
   })
 }
 
+export function summarizeRound(round: Round): RoundSummary {
+  const count = (status: string) =>
+    round.notes.filter((note) => note.resolution.status === status).length
+  return RoundSummary.parse({
+    id: round.id,
+    pageId: round.pageId,
+    owner: round.owner,
+    stage: round.state.stage,
+    noteCount: round.notes.length,
+    doneCount: count("done"),
+    answeredCount: count("answered"),
+  })
+}
+
+type ResolutionOptions = { part?: number | undefined; proof?: string | undefined }
+
+function refused(message: string): never {
+  throw new Error(message, { cause: "refused" })
+}
+
+function closeResolution(
+  label: string,
+  current: NotePart["resolution"],
+  reply: string | null,
+  proof: string | undefined,
+  at: () => string,
+): ClosedResolution {
+  const evidence = proof === undefined ? {} : { proof }
+  if (current.status === "open") {
+    return ClosedResolution.parse(
+      reply === null
+        ? { status: "done", at: at(), ...evidence }
+        : { status: "answered", at: at(), reply, ...evidence },
+    )
+  }
+  if (proof !== undefined && reply === null && current.proof === undefined) {
+    return ClosedResolution.parse({ ...current, proof })
+  }
+  const firstProof = current.proof === undefined ? "no proof" : `proof: ${current.proof}`
+  return refused(
+    `${label} is already ${current.status} since ${current.at}, ${firstProof}. Nothing was changed.`,
+  )
+}
+
 export function createInbox(db: Database, deps: InboxDeps): Inbox {
   const at = () => deps.now().toISOString()
   const conversation = createConversation(db, deps)
@@ -112,6 +160,10 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
   const roundNoteRows = db.query<NoteRow, [string]>(
     `SELECT ${NOTE_COLUMNS} FROM notes WHERE round_id = ? ORDER BY ordinal`,
   )
+  const sentNoteRow = db.query<{ round_id: string; resolution_json: string }, [string]>(
+    "SELECT round_id, resolution_json FROM notes WHERE id = ? AND kind = 'sent'",
+  )
+  const writeResolution = db.query("UPDATE notes SET resolution_json = ? WHERE id = ?")
   const roundRow = db.query<RoundRow, [string]>(
     "SELECT id, page_id, owner_id, state_json FROM rounds WHERE id = ?",
   )
@@ -392,24 +444,53 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
       return round
     }),
 
+    splitNote: db.transaction((noteId: NoteId, texts: string[]) => {
+      const row = sentNoteRow.get(noteId)
+      if (!row) return null
+      const current = NoteResolution.parse(JSON.parse(row.resolution_json))
+      if (current.status !== "open") refused(`${noteId} is already closed and cannot be split.`)
+      if (current.parts?.some((part) => part.resolution.status !== "open")) {
+        refused(`${noteId} already has a closed part and cannot be split again.`)
+      }
+      const parts = texts.map((text) => ({ text, resolution: { status: "open" as const } }))
+      const next = NoteResolution.parse({ status: "open", parts })
+      writeResolution.run(JSON.stringify(next), noteId)
+      const round = readRound(row.round_id)
+      return round ? { round, parts } : null
+    }),
+
     resolveNote: db.transaction(
-      (
-        noteId: NoteId,
-        reply: string | null,
-      ): { round: Round; resolution: ClosedResolution } | null => {
-        const row = db
-          .query<{ round_id: string }, [string]>(
-            "SELECT round_id FROM notes WHERE id = ? AND kind = 'sent'",
-          )
-          .get(noteId)
+      (noteId: NoteId, reply: string | null, { part, proof }: ResolutionOptions = {}) => {
+        const row = sentNoteRow.get(noteId)
         if (!row) return null
-        const resolution = ClosedResolution.parse(
-          reply === null ? { status: "done", at: at() } : { status: "answered", reply, at: at() },
-        )
-        db.query("UPDATE notes SET resolution_json = ? WHERE id = ?").run(
-          JSON.stringify(resolution),
-          noteId,
-        )
+        const current = NoteResolution.parse(JSON.parse(row.resolution_json))
+        const parts = "parts" in current ? current.parts : undefined
+        let resolution: ClosedResolution
+        let next: NoteResolution
+        if (part === undefined) {
+          if (parts !== undefined) {
+            const open = parts.flatMap((entry, index) =>
+              entry.resolution.status === "open" ? [index + 1] : [],
+            )
+            refused(
+              `${noteId} is split into ${parts.length} parts; close one with --part. Open: ${open.join(", ") || "none"}.`,
+            )
+          }
+          resolution = closeResolution(noteId, current, reply, proof, at)
+          next = resolution
+        } else {
+          const entry = parts?.[part - 1]
+          if (!parts || !entry) refused(`${noteId} has no part ${part}.`)
+          resolution = closeResolution(`${noteId} part ${part}`, entry.resolution, reply, proof, at)
+          parts[part - 1] = { ...entry, resolution }
+          if (current.status === "done") next = { ...current, parts }
+          else if (parts.some((entry) => entry.resolution.status === "open")) {
+            next = { status: "open", parts }
+          } else {
+            next = { status: "done", at: resolution.at, parts }
+          }
+        }
+        writeResolution.run(JSON.stringify(next), noteId)
         const round = readRound(row.round_id)
         return round ? { round, resolution } : null
       },
@@ -430,20 +511,9 @@ export function createInbox(db: Database, deps: InboxDeps): Inbox {
         conditions.push("page_id = ?")
         params.push(filter.pageId)
       }
-      return roundsWhere(conditions.join(" AND "), ...params).map((row) => {
-        const round = roundFromRow(row)
-        const count = (status: string) =>
-          round.notes.filter((note) => note.resolution.status === status).length
-        return RoundSummary.parse({
-          id: round.id,
-          pageId: round.pageId,
-          owner: round.owner,
-          stage: round.state.stage,
-          noteCount: round.notes.length,
-          doneCount: count("done"),
-          answeredCount: count("answered"),
-        })
-      })
+      return roundsWhere(conditions.join(" AND "), ...params).map((row) =>
+        summarizeRound(roundFromRow(row)),
+      )
     },
 
     orphanFor: db.transaction((ownerId: OwnerId): Round[] =>
