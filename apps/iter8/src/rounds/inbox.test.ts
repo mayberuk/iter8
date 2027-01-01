@@ -953,8 +953,8 @@ describe("announce, claim and resolve", () => {
   test("the last part closes the note and all parts retain their own resolutions", () => {
     const { inbox, clock } = setup()
     const round = sentRound(inbox)
-    const [note] = round.notes
-    if (!note) throw new Error("Expected a note")
+    const [note, other] = round.notes
+    if (!note || !other) throw new Error("Expected two notes")
     inbox.splitNote(note.id, ["Fix the title.", "Fix the footer."])
     clock.set(at(5))
     const footer = { status: "done", at: iso(5), proof: "/tmp/footer.png" } as const
@@ -985,6 +985,26 @@ describe("announce, claim and resolve", () => {
       parts: [
         { text: "Fix the title.", resolution: title },
         { text: "Fix the footer.", resolution: footer },
+      ],
+    })
+
+    inbox.splitNote(other.id, ["Align the label.", "Widen the card."])
+    clock.set(at(7))
+    inbox.resolveNote(other.id, null, { part: 1 })
+    clock.set(at(8))
+    expect(() => inbox.resolveNote(other.id, null, { part: 1 })).toThrow(
+      new Error(
+        `${other.id} part 1 is already done since ${iso(7)}, no proof. Nothing was changed.`,
+        {
+          cause: "refused",
+        },
+      ),
+    )
+    expect(inbox.round(round.id)?.notes[1]?.resolution).toEqual({
+      status: "open",
+      parts: [
+        { text: "Align the label.", resolution: { status: "done", at: iso(7) } },
+        { text: "Widen the card.", resolution: { status: "open" } },
       ],
     })
   })
