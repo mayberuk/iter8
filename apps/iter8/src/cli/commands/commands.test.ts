@@ -1693,6 +1693,28 @@ describe("split, done with proof, and rounds check", () => {
     },
   )
 
+  test.each([
+    ["a note closed with a reply", false, undefined, "is already closed and cannot be split."],
+    [
+      "a note whose part was closed with a reply",
+      true,
+      1,
+      "already has a closed part and cannot be split again.",
+    ],
+  ] as const)(
+    "splitting %s exits 4 and leaves the round unchanged",
+    async (_, split, part, message) => {
+      const { state, round, note } = await sentNote()
+      if (split) state.inbox.splitNote(note.id, requests)
+      state.inbox.resolveNote(note.id, "It wraps.", { part })
+      const before = state.inbox.round(round.id)
+      await state.run("split", [note.id, ...requests])
+      expect(state.exits).toEqual([4])
+      expect(state.stderr).toEqual([`${note.id} ${message}\n`])
+      expect(state.inbox.round(round.id)).toEqual(before)
+    },
+  )
+
   test("done sends the part number, prints it and returns its resolution", async () => {
     const { state, round, note } = await sentNote()
     state.inbox.splitNote(note.id, requests)
@@ -1749,7 +1771,7 @@ describe("split, done with proof, and rounds check", () => {
     expect(state.exits).toEqual([0])
     expect(state.stdout).toEqual([
       empty
-        ? "R1: 0 open, 0 closed without proof, 0 long note never split\n" +
+        ? "R1: 0 open, 0 closed without proof, 0 long notes never split\n" +
           "Open: none\nClosed without proof: none\nLong, never split: none\n"
         : "R1: 1 open, 2 closed without proof, 1 long note never split\n" +
           "Open: N1 part 2\nClosed without proof: N1 part 1, N2\nLong, never split: N3\n",

@@ -17,7 +17,7 @@ function renderCheck({ roundId, open, withoutProof, neverSplit }: RoundCheck): s
       .map(({ noteId, part }) => (part === null ? noteId : `${noteId} part ${part}`))
       .join(", ") || "none"
   return [
-    `${roundId}: ${open.length} open, ${withoutProof.length} closed without proof, ${neverSplit.length} long note never split`,
+    `${roundId}: ${open.length} open, ${withoutProof.length} closed without proof, ${neverSplit.length} long ${neverSplit.length === 1 ? "note" : "notes"} never split`,
     `Open: ${labels(open)}`,
     `Closed without proof: ${labels(withoutProof)}`,
     `Long, never split: ${neverSplit.join(", ") || "none"}`,
