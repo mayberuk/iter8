@@ -10,6 +10,7 @@ the harness inventory and the policy the `dp` CLI of the `dispatch` plugin reads
   (`dist/overlay/`).
 
 ## Test Commands
+- Complete check: CI `check`
 - Precheck: `bun run typecheck && bun run lint`
 - Unit: `bun run knip && bun run depcruise && bun test packages scripts`
 - Gate: `bun run build && bun run check` — the e2e scenarios launch `dist/iter8`, so the gate rebuilds it first
